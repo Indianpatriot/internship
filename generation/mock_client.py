@@ -180,6 +180,15 @@ class MockClient:
         elif self.fail_mode == "bloom_verb_fail" and not ("Model Answer:" in prompt or "authoritative model answer" in prompt):
             return "Predict the cosmological future evolution of quantum entanglement?"
 
+        # Diagram fallback prompt
+        if (
+            "diagram text fallback" in prompt.lower()
+            or "hand-drawn diagram specifications" in prompt.lower()
+            or "no textbook figure is available" in prompt.lower()
+            or "diagram guidance (key components/labels" in prompt.lower()
+        ):
+            return self._generate_diagram_fallback(prompt)
+
         # Combined answer and marking scheme prompt
         if "generate BOTH the grounded model answer AND an itemized marking scheme breakdown" in prompt:
             ans = self._generate_answer(prompt)
@@ -222,6 +231,14 @@ class MockClient:
         if "multi-part recall" in prompt.lower():
             return f"List and state the purpose of four core components and operational features of {concept}?"
         return _format_question_with_verb(selected_verb, concept)
+
+    def _generate_diagram_fallback(self, prompt: str) -> str:
+        exp_match = re.search(r"Expected Diagram Elements:\s*([^\n]+)", prompt, re.I)
+        expected = exp_match.group(1).strip() if exp_match else "key architectural components"
+        return (
+            f"Hand-drawn diagram specifications: Clearly illustrate {expected}. "
+            "Include labels for each functional block and directional arrows indicating data or control flow."
+        )
 
     def _generate_answer(self, prompt: str) -> str:
         ctx_match = re.search(r'"""\n(.*?)\n"""', prompt, re.S)

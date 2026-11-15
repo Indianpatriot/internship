@@ -74,6 +74,29 @@ Key performance configurations available via environment variables or `config.py
 - `ENABLE_GENERATION_CACHE`: In-memory & disk caching under `.cache/generation/` keyed by prompt hash (default `true`).
 - `EMBEDDING_BATCH_SIZE`: Batch size for SentenceTransformer embedding operations (default `32`).
 
+### Diagram Fallback Configuration (Marking Schemes)
+When an examination question requires a diagram, the system automatically attempts to match and attach relevant figures from the textbook. If a relevant image cannot be extracted, is unreadable (corrupt or 0-byte file), or is unavailable, a grounded text fallback is generated for examiners.
+
+The fallback uses the configured language-model provider to generate either clear guidance on what a student should include in a hand-drawn diagram or a concise explanation of the concept, relying strictly on available context (question, criterion, expected diagram elements, and textbook excerpt). It never claims to describe a missing textbook image and never invents facts. If there is insufficient context, the provider is unavailable, or generation fails, it cleanly displays the baseline hand-drawn diagram guidance. This fallback mechanism never interrupts question generation or prevents paper export.
+
+#### Supported Providers:
+- `ollama` (default): Local Ollama server (e.g. `llama3.1:8b`).
+- `openai`: OpenAI or any OpenAI-compatible API (e.g. `gpt-4o-mini`, vLLM, OpenRouter).
+- `gemini`: Google Gemini API (e.g. `gemini-1.5-flash`).
+- `mock`: Deterministic offline mode for testing and air-gapped environments.
+
+#### Environment Variables:
+- `DIAGRAM_FALLBACK_PROVIDER`: Provider name (`"ollama"`, `"openai"`, `"gemini"`, `"mock"`, default: `"ollama"`).
+- `DIAGRAM_FALLBACK_MODEL`: Model identifier (defaults to provider default, e.g. `llama3.1:8b`, `gpt-4o-mini`, or `gemini-1.5-flash`).
+- `DIAGRAM_FALLBACK_ENDPOINT`: API endpoint URL (defaults to `http://localhost:11434` for Ollama, `https://api.openai.com/v1` for OpenAI, or `https://generativelanguage.googleapis.com/v1beta` for Gemini).
+- `DIAGRAM_FALLBACK_API_KEY`: API credential key. Defaults to `OPENAI_API_KEY` for OpenAI and `GEMINI_API_KEY` for Gemini. Never hardcoded; masked in all logs.
+- `DIAGRAM_FALLBACK_TIMEOUT`: Request timeout in seconds (default: `15`).
+
+#### Document Exports & UI:
+- Normal image rendering is preserved when a usable textbook figure exists.
+- The option to include or exclude figures (`include_figures=True/False`) is strictly respected in DOCX and PDF exports.
+- The text fallback appears in the Streamlit marking scheme expander and faculty DOCX/PDF exports where the image would otherwise be placed.
+
 
 ## CLI Usage
 ```bash

@@ -1,5 +1,6 @@
 """Tests for DOCX and PDF question paper export."""
 import io
+import config
 import docx
 import fitz
 from export_utils import (
@@ -421,6 +422,135 @@ def test_student_and_faculty_paper_profiles():
     assert "SCHEME OF EVALUATION & MODEL ANSWERS" in f_docx_text
     assert "Kubernetes provisions cluster-internal DNS" in f_docx_text
     assert "Knowledge Dimension (KD) Distribution" in f_docx_text
+
+
+def test_export_overflow_and_institution_headers_pymupdf():
+    """Verify that neither Student nor Faculty PDF overflows containers or margins,
+    and the institution name appears as running header on every single page.
+    """
+    long_stem = (
+        "Demonstrate the complete lifecycle of containerized distributed systems, "
+        "explaining how kernel cgroups, namespaces, and overlay storage drivers isolate process resources "
+        "while coordinating state machine replication under high network latency and network partitions "
+        "across heterogeneous multi-cloud clusters? "
+        + ("A" * 50) + " "
+        + "kubectl get pods --namespace=production-kube-system-long-namespace-string-with-args -o jsonpath=\"{.items[*].metadata.name}\""
+    )
+    long_id_token = "VERY_LONG_UNBREAKABLE_IDENTIFIER_WITHOUT_SPACES_THAT_WOULD_OVERFLOW_UNLESS_BROKEN"
+
+    questions = [
+        {
+            "id": "1(a)",
+            "unit": 1,
+            "question_no": 1,
+            "sub_index": 1,
+            "alternative_group": "U1",
+            "question": f"{long_stem}\n\nKey identifier: {long_id_token}\n\n```bash\nkubectl get pods --namespace=production-kube-system-long-namespace-string-with-args\n```",
+            "marks": 10,
+            "level": "L4",
+            "knowledge_dimension": "Procedural",
+            "co": "CO2",
+            "chapter": "Chapter 12: Advanced Cluster Orchestration and Performance Tuning in Distributed Systems Environments",
+            "page_start": 345,
+            "display_label": "Cloud Native Infrastructure and Microservices Architecture Patterns",
+            "answer": f"Detailed explanation of {long_id_token} with configuration steps:\n1. Inspect kernel parameters.\n2. Configure overlay2 storage driver.\n3. Validate namespace isolation.",
+            "qa_flags": ["UNGROUNDED_TOKEN", "CO_MISMATCH", "DUPLICATE", "OUTDATED", "STEM_LINT", "RUBRIC", "GENERATION_FAILED"],
+            "marking_scheme": {
+                "criteria": [
+                    {
+                        "no": 1,
+                        "criterion": "Container Isolation Mechanisms",
+                        "expected": "Thorough explanation of Linux cgroups and namespace virtualization covering mount, pid, and net namespaces with configuration details.",
+                        "marks": 4,
+                        "reason": "Directly addresses kernel-level isolation requirements specified in unit syllabus.",
+                    },
+                    {
+                        "no": 2,
+                        "criterion": "Multi-Cloud Consensus Protocol",
+                        "expected": "Analysis of Raft leader election, log replication, and split-brain resolution when network partitions occur across availability zones.",
+                        "marks": 3,
+                        "reason": "Evaluates fault tolerance and state consistency guarantees under partition scenarios.",
+                    },
+                    {
+                        "no": 3,
+                        "criterion": "Storage Driver Architecture",
+                        "expected": "Clear explanation of overlayfs copy-on-write mechanisms, lowerdir/upperdir layering, and page cache memory utilization.",
+                        "marks": 3,
+                        "reason": "Ensures understanding of storage performance overhead and disk I/O characteristics.",
+                    },
+                ],
+                "total_marks": 10,
+            },
+        },
+        {
+            "id": "2(a)",
+            "unit": 1,
+            "question_no": 2,
+            "sub_index": 1,
+            "alternative_group": "U1",
+            "question": "Formulate an automated canary release strategy using service mesh traffic shifting and Prometheus alerting metrics.",
+            "marks": 10,
+            "level": "L5",
+            "knowledge_dimension": "Procedural",
+            "co": "CO3",
+            "chapter": "Chapter 14: Progressive Delivery and Observability",
+            "page_start": 412,
+            "display_label": "Cloud Native Infrastructure and Microservices Architecture Patterns",
+            "answer": "Progressive delivery shifts 5% traffic initially, monitors p99 latency, and rolls back on HTTP 5xx spikes.",
+            "qa_flags": ["UNGROUNDED_TOKEN"],
+        },
+    ]
+
+    outcomes = {"CO2": "Design distributed cloud architectures", "CO3": "Implement continuous delivery pipelines"}
+
+    # 1. Student PDF
+    s_pdf = create_student_pdf_paper(questions, course_name="Cloud Native Systems", subject_code="CS-801", outcomes=outcomes)
+    s_doc = fitz.open(stream=s_pdf, filetype="pdf")
+    assert len(s_doc) >= 1
+
+    for page_num, page in enumerate(s_doc, 1):
+        p_text = page.get_text()
+        assert config.INSTITUTION_NAME.upper() in p_text, f"Student Page {page_num} missing institution header"
+
+        blocks = page.get_text("dict")["blocks"]
+        for b in blocks:
+            if "lines" in b:
+                for line in b["lines"]:
+                    for span in line["spans"]:
+                        x0, y0, x1, y1 = span["bbox"]
+                        assert x0 >= 34.5, f"Student span x0 underflow ({x0:.1f} < 34.5) on p{page_num}: {span['text']}"
+                        assert x1 <= 561.0, f"Student span x1 overflow ({x1:.1f} > 561.0) on p{page_num}: {span['text']}"
+
+    # 2. Faculty PDF
+    f_pdf = create_faculty_pdf_paper(questions, course_name="Cloud Native Systems", subject_code="CS-801", outcomes=outcomes)
+    f_doc = fitz.open(stream=f_pdf, filetype="pdf")
+    assert len(f_doc) >= 2
+
+    for page_num, page in enumerate(f_doc, 1):
+        p_text = page.get_text()
+        assert config.INSTITUTION_NAME.upper() in p_text, f"Faculty Page {page_num} missing institution header"
+
+        blocks = page.get_text("dict")["blocks"]
+        for b in blocks:
+            if "lines" in b:
+                for line in b["lines"]:
+                    for span in line["spans"]:
+                        x0, y0, x1, y1 = span["bbox"]
+                        assert x0 >= 34.5, f"Faculty span x0 underflow ({x0:.1f} < 34.5) on p{page_num}: {span['text']}"
+                        assert x1 <= 561.0, f"Faculty span x1 overflow ({x1:.1f} > 561.0) on p{page_num}: {span['text']}"
+
+    # 3. DOCX Export checks
+    s_docx = create_student_docx_paper(questions, course_name="Cloud Native Systems", subject_code="CS-801", outcomes=outcomes)
+    s_word = docx.Document(io.BytesIO(s_docx))
+    assert config.INSTITUTION_NAME.upper() in s_word.sections[0].header.paragraphs[0].text
+    # Check fixed layout XML
+    assert any("<w:tblLayout" in t._tbl.tblPr.xml and 'w:type="fixed"' in t._tbl.tblPr.xml for t in s_word.tables)
+
+    f_docx = create_faculty_docx_paper(questions, course_name="Cloud Native Systems", subject_code="CS-801", outcomes=outcomes)
+    f_word = docx.Document(io.BytesIO(f_docx))
+    assert config.INSTITUTION_NAME.upper() in f_word.sections[0].header.paragraphs[0].text
+    assert any("<w:tblLayout" in t._tbl.tblPr.xml and 'w:type="fixed"' in t._tbl.tblPr.xml for t in f_word.tables)
+
 
 
 

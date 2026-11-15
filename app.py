@@ -41,6 +41,7 @@ from chapter_filter import (
     get_filter_summary,
 )
 from export_utils import clean_book_name, create_docx_exam_paper, create_pdf_exam_paper
+from generation.diagram_fallback import is_figure_usable, resolve_diagram_guidance
 from generation.mock_client import MockClient
 from generation.ollama_client import OllamaClient
 from generation.generator import generate_paper_by_slots
@@ -165,6 +166,7 @@ def get_cached_docx_paper(
     include_marking_scheme=True,
     include_reasons=True,
     include_figures=True,
+    department_name=None,
 ):
     outcomes_map = dict(outcomes_tuple) if outcomes_tuple else {}
     return create_docx_exam_paper(
@@ -173,6 +175,7 @@ def get_cached_docx_paper(
         subject_code=subject_code,
         outcomes=outcomes_map,
         institution_name=institution_name,
+        department_name=department_name,
         covered_chapters=list(covered_chaps_tuple) if covered_chaps_tuple else None,
         include_source=True,
         include_knowledge_dim=True,
@@ -207,6 +210,7 @@ def get_cached_pdf_paper(
     include_marking_scheme=True,
     include_reasons=True,
     include_figures=True,
+    department_name=None,
 ):
     outcomes_map = dict(outcomes_tuple) if outcomes_tuple else {}
     return create_pdf_exam_paper(
@@ -215,6 +219,7 @@ def get_cached_pdf_paper(
         subject_code=subject_code,
         outcomes=outcomes_map,
         institution_name=institution_name,
+        department_name=department_name,
         covered_chapters=list(covered_chaps_tuple) if covered_chaps_tuple else None,
         include_source=True,
         include_knowledge_dim=True,
@@ -289,7 +294,10 @@ if "generation_session_id" not in st.session_state:
     st.session_state.generation_session_id = uuid.uuid4().hex[:12]
 
 if "institution_name" not in st.session_state:
-    st.session_state.institution_name = "EXAMINATION QUESTION PAPER"
+    st.session_state.institution_name = config.INSTITUTION_NAME
+
+if "department_name" not in st.session_state:
+    st.session_state.department_name = config.DEPARTMENT_NAME
 
 if "subject_code" not in st.session_state:
     st.session_state.subject_code = "CS-302"
@@ -361,9 +369,14 @@ with st.sidebar:
     st.divider()
     st.subheader("📝 Exam Paper Details")
     st.session_state.institution_name = st.text_input(
-        "Exam Title / Institute",
+        "Institution / Center Name",
         value=st.session_state.institution_name,
-        help="Appears as the top header on exported DOCX and PDF papers.",
+        help="Appears as the top header on every page of exported DOCX and PDF papers.",
+    )
+    st.session_state.department_name = st.text_input(
+        "Department / Subtitle",
+        value=st.session_state.department_name,
+        help="Optional department or subtitle line displayed on headers.",
     )
     st.session_state.subject_code = st.text_input(
         "Subject Code",
@@ -388,6 +401,10 @@ with st.sidebar:
 # -----------------------------------------------------------------------------
 # Main Header & Scheme Upload Banner (Substep 1.3)
 # -----------------------------------------------------------------------------
+inst_banner = st.session_state.institution_name
+if st.session_state.department_name:
+    inst_banner += f" • {st.session_state.department_name}"
+st.markdown(f'<div style="font-weight:600; color:#1e3a8a; font-size:1.05rem; margin-bottom:0.25rem;">🏛️ {inst_banner}</div>', unsafe_allow_html=True)
 st.markdown('<div class="main-title">Outcome-Aware Question Paper Generator</div>', unsafe_allow_html=True)
 st.markdown(
     '<div class="subtitle">Upload a textbook PDF, select chapters, define Course Outcomes (CO/LO), '
@@ -1744,20 +1761,23 @@ if st.session_state.results:
                         if scheme.get("reference_figures"):
                             all_figs.extend(scheme["reference_figures"])
 
+                        usable_figs = [f for f in all_figs if is_figure_usable(f)]
                         has_diag_crit = any(c.get("kind") == "diagram" for c in scheme.get("criteria", []))
-                        if all_figs:
+                        if usable_figs:
                             st.markdown("##### 🖼️ Textbook Diagrams & Reference Figures")
-                            for f_item in all_figs:
+                            for f_item in usable_figs:
                                 f_img = f_item.get("image_path")
-                                if f_img and os.path.exists(f_img):
-                                    st.image(f_img, caption=f_item.get("caption", "Diagram"), use_column_width=True)
-                                    st.caption(f"**Source:** {f_item.get('book_title', 'Textbook')}, Page {f_item.get('page', '')}")
+                                st.image(f_img, caption=f_item.get("caption", "Diagram"), use_column_width=True)
+                                st.caption(f"**Source:** {f_item.get('book_title', 'Textbook')}, Page {f_item.get('page', '')}")
                         elif has_diag_crit:
                             diag_c = [c for c in scheme.get("criteria", []) if c.get("kind") == "diagram"][0]
-                            st.info(
-                                f"ℹ️ *No figure available in the textbook for this topic. "
-                                f"Expected: hand-drawn diagram showing: {diag_c.get('expected', 'key architectural components')}*"
+                            fallback_text = resolve_diagram_guidance(
+                                criterion=diag_c,
+                                scheme=scheme,
+                                question_record=q,
                             )
+                            prefix = "" if fallback_text.startswith("Diagram Guidance") else "Diagram Guidance: "
+                            st.info(f"ℹ️ *{prefix}{fallback_text}*")
                     else:
                         st.info("Marking scheme not available.")
 
@@ -1876,6 +1896,7 @@ if st.session_state.results:
             subject_code=st.session_state.subject_code,
             outcomes_tuple=outcomes_tuple,
             institution_name=st.session_state.institution_name,
+            department_name=st.session_state.department_name,
             covered_chaps_tuple=chaps_tuple,
             include_answers=False,
             include_totals=False,
@@ -1888,6 +1909,7 @@ if st.session_state.results:
             subject_code=st.session_state.subject_code,
             outcomes_tuple=outcomes_tuple,
             institution_name=st.session_state.institution_name,
+            department_name=st.session_state.department_name,
             covered_chaps_tuple=chaps_tuple,
             include_answers=False,
             include_totals=False,
@@ -1902,6 +1924,7 @@ if st.session_state.results:
             subject_code=st.session_state.subject_code,
             outcomes_tuple=outcomes_tuple,
             institution_name=st.session_state.institution_name,
+            department_name=st.session_state.department_name,
             covered_chaps_tuple=chaps_tuple,
             include_answers=include_answers,
             include_totals=True,
@@ -1918,6 +1941,7 @@ if st.session_state.results:
             subject_code=st.session_state.subject_code,
             outcomes_tuple=outcomes_tuple,
             institution_name=st.session_state.institution_name,
+            department_name=st.session_state.department_name,
             covered_chaps_tuple=chaps_tuple,
             include_answers=include_answers,
             include_totals=True,

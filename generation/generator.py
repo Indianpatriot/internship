@@ -53,6 +53,7 @@ from generation.ollama_client import get_num_predict_for_marks
 from contracts import validate_marking_scheme
 from retrieval.sources import is_content_chunk, select_chunks_for_unit
 from retrieval.figure_search import find_figures_for_question, attach_figures_to_scheme
+from generation.diagram_fallback import attach_diagram_fallbacks_to_scheme
 
 DANGLING_ENDINGS = {
     "and", "the", "with", "impl", "ho", "availab", "by", "to", "or", "of", "in", "on",
@@ -2969,13 +2970,16 @@ def generate_paper_by_slots(
                     seen_paper_pages[p] = idx
 
         # 10. Figure retrieval & scheme attachment
-        if figures and embedder is not None:
-            used_figs: set[str] = set()
-            for q in questions:
-                sch = q.get("marking_scheme")
+        chunk_dict_map = {c.get("chunk_id"): c for c in usable if isinstance(c, dict) and c.get("chunk_id")}
+        used_figs: set[str] = set()
+        for q in questions:
+            sch = q.get("marking_scheme")
+            chunk = chunk_dict_map.get(q.get("chunk_id"))
+            chunk_t = chunk.get("text", "") if isinstance(chunk, dict) else (q.get("context_text") or "")
+            if figures and embedder is not None:
                 matched = find_figures_for_question(
                     question_record=q,
-                    source_chunk=chunk_map.get(q.get("chunk_id")),
+                    source_chunk=chunk,
                     scheme=sch,
                     figures=figures,
                     embedder=embedder,
@@ -2983,6 +2987,17 @@ def generate_paper_by_slots(
                 )
                 if sch:
                     attach_figures_to_scheme(sch, matched)
+
+            if sch:
+                try:
+                    attach_diagram_fallbacks_to_scheme(
+                        scheme=sch,
+                        question_record=q,
+                        chunk_text=chunk_t,
+                        client=client,
+                    )
+                except Exception as ex:
+                    logger.warning("Error attaching diagram fallback to scheme: %s", ex)
 
     # Normalize question numbers only if paper starts above Q1 (Problem 1.4)
     if questions and any(q.get("question_no") is not None for q in questions):

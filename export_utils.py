@@ -13,6 +13,7 @@ import re
 import xml.sax.saxutils as saxutils
 from typing import Any, Optional, Union
 
+import config
 import docx
 from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -23,6 +24,7 @@ from docx.shared import Inches, Pt, RGBColor
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.pdfgen import canvas
 from reportlab.platypus import (
     Image as RLImage,
     KeepTogether,
@@ -37,6 +39,7 @@ from reportlab.platypus import (
 )
 
 from ingestion.heading_detect import is_non_content_title
+from generation.diagram_fallback import is_figure_usable, resolve_diagram_guidance
 
 
 HEX_PREFIX_RE = re.compile(r"^[0-9a-fA-F]{8,64}[_\s\-]+", re.I)
@@ -76,6 +79,215 @@ def clean_course_title(title: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
+def soft_break_token(text: Any, insert_zwsp: bool = True) -> str:
+    """Break long unbreakable tokens (commands, paths, URLs, flag codes) with soft break points.
+    For DOCX, inserts zero-width space (\\u200b) into tokens longer than 20 chars,
+    or long flag codes like UNGROUNDED_TOKEN, preventing column widening.
+    """
+    if text is None:
+        return ""
+    s = str(text)
+    if not s or not insert_zwsp:
+        return s
+    s = s.replace("\u200b", "")
+
+    def _break_single_tok(tok: str) -> str:
+        clean = tok.strip(",;:()[]{}<>\"'")
+        if clean in ("UNGROUNDED_TOKEN", "GENERATION_FAILED") or len(clean) > 20:
+            t = re.sub(r"([_/\-\\\.\=\&\?])", lambda m: m.group(1) + "\u200b", tok)
+            def _split_long(m):
+                w = m.group(0)
+                if len(w) > 24:
+                    return "\u200b".join(w[i:i+16] for i in range(0, len(w), 16))
+                return w
+            return re.sub(r"[A-Za-z0-9]{25,}", _split_long, t)
+        return tok
+
+    return re.sub(r"\S+", lambda m: _break_single_tok(m.group(0)), s)
+
+
+def build_book_map(questions: list[dict[str, Any]]) -> dict[str, str]:
+    """Map unique book titles to B1, B2, ... for compact faculty citations."""
+    unique_books = []
+    for q in questions:
+        b_title = clean_book_name(q.get("display_label") or q.get("book_title") or "")
+        if not b_title and q.get("book_id"):
+            try:
+                from ingestion.library import display_name
+                b_title = display_name(q["book_id"])
+            except Exception:
+                b_title = str(q["book_id"])
+        if b_title and b_title not in unique_books:
+            unique_books.append(b_title)
+    return {title: f"B{idx + 1}" for idx, title in enumerate(unique_books)}
+
+
+def format_compact_source(q: dict[str, Any], book_map: dict[str, str]) -> str:
+    """Format source citation as short 'B1-Ch10 p.241'."""
+    b_title = clean_book_name(q.get("display_label") or q.get("book_title") or "")
+    if not b_title and q.get("book_id"):
+        try:
+            from ingestion.library import display_name
+            b_title = display_name(q["book_id"])
+        except Exception:
+            b_title = str(q["book_id"])
+
+    b_code = book_map.get(b_title, "B1") if b_title else ""
+
+    raw_ch = str(q.get("chapter") or "").strip()
+    ch_clean = clean_book_name(raw_ch)
+    m_ch = re.search(r"\bchapter\s*(\d+)", ch_clean, re.I)
+    if m_ch:
+        ch_code = f"Ch{m_ch.group(1)}"
+    else:
+        m_sec = re.search(r"\bsection\s*(\d+(?:\.\d+)?)", ch_clean, re.I)
+        if m_sec:
+            ch_code = f"S{m_sec.group(1)}"
+        elif ch_clean and not is_non_content_title(ch_clean):
+            ch_code = re.sub(r"[^a-zA-Z0-9]", "", ch_clean)[:6]
+        else:
+            ch_code = ""
+
+    p_s = q.get("page_start") or q.get("page", "")
+    p_str = f"p.{p_s}" if p_s else ""
+
+    parts = []
+    if b_code and ch_code:
+        parts.append(f"{b_code}-{ch_code}")
+    elif b_code:
+        parts.append(b_code)
+    elif ch_code:
+        parts.append(ch_code)
+
+    if p_str:
+        parts.append(p_str)
+
+    res = " ".join(parts).strip()
+    return res if res else "-"
+
+
+def format_covered_chapters_compact(
+    covered_chapters: Optional[list[str]] = None,
+    questions: Optional[list[dict[str, Any]]] = None,
+    book_map: Optional[dict[str, str]] = None,
+) -> str:
+    """Format compact syllabus coverage (e.g. 'B1: Ch 1, 2, 10; B2: Ch 3, 5')."""
+    if book_map is None and questions:
+        book_map = build_book_map(questions)
+    book_map = book_map or {}
+
+    b_chaps: dict[str, list[str]] = {}
+
+    if questions:
+        for q in questions:
+            b_title = clean_book_name(q.get("display_label") or q.get("book_title") or "")
+            if not b_title and q.get("book_id"):
+                try:
+                    from ingestion.library import display_name
+                    b_title = display_name(q["book_id"])
+                except Exception:
+                    b_title = str(q["book_id"])
+            b_code = book_map.get(b_title, "B1") if b_title else "B1"
+            ch = clean_book_name(q.get("chapter", ""))
+            if not ch or is_non_content_title(ch):
+                continue
+            m = re.search(r"\bchapter\s*(\d+)", ch, re.I)
+            ch_str = f"Ch {m.group(1)}" if m else (re.sub(r"[^a-zA-Z0-9]", "", ch)[:6] if ch else "")
+            if ch_str:
+                if b_code not in b_chaps:
+                    b_chaps[b_code] = []
+                if ch_str not in b_chaps[b_code]:
+                    b_chaps[b_code].append(ch_str)
+
+    if not b_chaps and covered_chapters:
+        for idx, item in enumerate(covered_chapters, 1):
+            s = clean_book_name(item)
+            if not s or is_non_content_title(s):
+                continue
+            m = re.search(r"\bchapter\s*(\d+)", s, re.I)
+            ch_str = f"Ch {m.group(1)}" if m else s[:10]
+            b_code = "B1"
+            if b_code not in b_chaps:
+                b_chaps[b_code] = []
+            if ch_str not in b_chaps[b_code]:
+                b_chaps[b_code].append(ch_str)
+
+    if not b_chaps:
+        return ""
+    return "; ".join(f"{b}: {', '.join(chaps)}" for b, chaps in sorted(b_chaps.items()))
+
+
+def make_header_canvas_class(inst_name: str, dept_name: Optional[str] = None):
+    """Factory to generate a ReportLab Canvas that renders institution header and footer on EVERY page."""
+    class HeaderNumberedCanvas(canvas.Canvas):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._saved_page_states = []
+
+        def showPage(self):
+            self._saved_page_states.append(dict(self.__dict__))
+            self._startPage()
+
+        def save(self):
+            num_pages = len(self._saved_page_states)
+            for state in self._saved_page_states:
+                self.__dict__.update(state)
+                self.draw_page_decorations(num_pages)
+                super().showPage()
+            super().save()
+
+        def draw_page_decorations(self, total_pages):
+            self.saveState()
+            cx = 595.28 / 2.0
+            hy = 841.89 - 18.0
+            effective_inst = (inst_name or config.INSTITUTION_NAME).upper()
+            if effective_inst == "EXAMINATION QUESTION PAPER":
+                effective_inst = config.INSTITUTION_NAME.upper()
+
+            self.setFont("Helvetica-Bold", 8.5)
+            self.setFillColor(colors.HexColor("#1E3A8A"))
+            self.drawCentredString(cx, hy, effective_inst)
+
+            effective_dept = dept_name if dept_name is not None else config.DEPARTMENT_NAME
+            line_y = hy - 4.0
+            if effective_dept:
+                self.setFont("Helvetica", 7.5)
+                self.setFillColor(colors.HexColor("#475569"))
+                self.drawCentredString(cx, hy - 9.5, effective_dept)
+                line_y = hy - 13.5
+
+            self.setStrokeColor(colors.HexColor("#CBD5E1"))
+            self.setLineWidth(0.5)
+            self.line(36.0, line_y, 595.28 - 36.0, line_y)
+
+            # Footer on EVERY page
+            fy = 16.0
+            self.line(36.0, fy + 9.0, 595.28 - 36.0, fy + 9.0)
+            self.setFont("Helvetica", 7.5)
+            self.setFillColor(colors.HexColor("#64748B"))
+            self.drawString(36.0, fy, "Strictly Confidential — Examination Assessment")
+            self.drawRightString(595.28 - 36.0, fy, f"Page {self._pageNumber} of {total_pages}")
+            self.restoreState()
+
+    return HeaderNumberedCanvas
+
+
+def set_docx_table_fixed_layout(table: docx.table.Table, col_widths: list[Inches]) -> None:
+    """Apply fixed table layout and explicit dxa cell widths to docx table."""
+    table.autofit = False
+    tblPr = table._tbl.tblPr
+    tblLayout = parse_xml(r'<w:tblLayout {} w:type="fixed"/>'.format(nsdecls("w")))
+    tblPr.append(tblLayout)
+    for row in table.rows:
+        trPr = row._tr.get_or_add_trPr()
+        trPr.append(parse_xml(r'<w:cantSplit {}/>'.format(nsdecls("w"))))
+        for cell, w in zip(row.cells, col_widths):
+            cell.width = w
+            tcPr = cell._tc.get_or_add_tcPr()
+            tcW = parse_xml(r'<w:tcW {} w:w="{}" w:type="dxa"/>'.format(nsdecls("w"), int(w.inches * 1440)))
+            tcPr.append(tcW)
+
+
 def format_covered_chapters_header(
     covered_chapters: Optional[list[str]] = None,
     questions: Optional[list[dict[str, Any]]] = None,
@@ -85,8 +297,6 @@ def format_covered_chapters_header(
     Lists ONLY chapters mapped to the paper's units, grouped by book, using clean titles.
     Never includes Parts, Sections, Roadmap, About the code, About Packt, or appendix items.
     """
-    from ingestion.heading_detect import is_non_content_title
-
     book_to_chaps: dict[str, list[str]] = {}
 
     def _add_entry(b_title: str, ch_name: str):
@@ -280,12 +490,12 @@ def _add_inline_runs_docx(p: Any, text: str, default_font_size: Pt = Pt(9.5), is
         if not tok:
             continue
         if tok.startswith("`") and tok.endswith("`") and len(tok) >= 2:
-            r = p.add_run(tok[1:-1])
+            r = p.add_run(soft_break_token(tok[1:-1], insert_zwsp=True))
             r.font.name = "Courier New"
             r.font.size = default_font_size
             r.bold = is_bold
         else:
-            r = p.add_run(tok)
+            r = p.add_run(soft_break_token(tok, insert_zwsp=True))
             r.font.size = default_font_size
             r.bold = is_bold
 
@@ -300,6 +510,7 @@ def add_docx_formatted_content(
     - Inline `code` is rendered as monospace runs (Courier New).
     - Multi-line ```code``` blocks are rendered in Courier New with explicit line breaks.
     - Preserves <container-id> and other bracketed tokens literally.
+    - Inserts soft break points to prevent overflowing columns.
     """
     s = str(text or "")
     if "```" in s:
@@ -318,7 +529,7 @@ def add_docx_formatted_content(
                 p.paragraph_format.left_indent = Inches(0.2)
                 lines = part.strip("\r\n").split("\n")
                 for l_idx, line in enumerate(lines):
-                    r = p.add_run(line)
+                    r = p.add_run(soft_break_token(line, insert_zwsp=True))
                     r.font.name = "Courier New"
                     r.font.size = Pt(8.5)
                     if l_idx < len(lines) - 1:
@@ -333,8 +544,10 @@ def add_docx_formatted_content(
         _add_inline_runs_docx(p, s, default_font_size, is_bold)
 
 
-def extract_qa_flags_cell(q: dict[str, Any]) -> str:
-    """Extract and normalize QA flags for faculty review column."""
+def extract_qa_flags_cell(q: dict[str, Any], compact: bool = False) -> str:
+    """Extract and normalize QA flags for faculty review column.
+    If compact=True, maps to short codes (e.g. UNG, DUP, OUT, CO!, LINT, RUB, FAIL) for narrow columns.
+    """
     raw_flags = list(q.get("qa_flags") or q.get("review_flags") or [])
     if q.get("needs_review") and not raw_flags:
         raw_flags = [q.get("review_reason") or "NEEDS_REVIEW"]
@@ -344,30 +557,32 @@ def extract_qa_flags_cell(q: dict[str, Any]) -> str:
     for f in raw_flags:
         fl = str(f).lower()
         if "duplicate" in fl:
-            norm_flags.append("DUPLICATE")
+            norm_flags.append("DUP" if compact else "DUPLICATE")
         elif "outdated" in fl or "deprecated" in fl:
-            norm_flags.append("OUTDATED")
+            norm_flags.append("OUT" if compact else "OUTDATED")
         elif "ungrounded" in fl:
-            norm_flags.append("UNGROUNDED_TOKEN")
+            norm_flags.append("UNG" if compact else "UNGROUNDED_TOKEN")
         elif "co_mismatch" in fl or "co mismatch" in fl:
-            norm_flags.append("CO_MISMATCH")
+            norm_flags.append("CO!" if compact else "CO_MISMATCH")
         elif "lint" in fl or "stem" in fl:
-            norm_flags.append("STEM_LINT")
+            norm_flags.append("LINT" if compact else "STEM_LINT")
         elif "rubric" in fl:
-            norm_flags.append("RUBRIC")
+            norm_flags.append("RUB" if compact else "RUBRIC")
         elif "generation_failed" in fl:
             code = q.get("reason_code")
             hint = q.get("hint")
             label = f"FAILED:{code}" if code else "FAILED"
-            if hint:
+            if hint and not compact:
                 label += f" ({hint})"
-            norm_flags.append(label)
+            norm_flags.append("FAIL" if compact else label)
         else:
-            cleaned = str(f).strip().upper()[:16]
-            if cleaned:
-                norm_flags.append(cleaned)
+            cleaned = str(f).strip().upper()
+            if compact:
+                norm_flags.append(cleaned[:4])
+            else:
+                norm_flags.append(cleaned[:16])
     seen = set()
-    uniq = [x for x in norm_flags if not (x in seen or seen.add(x))]
+    uniq = [x for x in norm_flags if x and not (x in seen or seen.add(x))]
     return ", ".join(uniq) if uniq else "-"
 
 
@@ -376,7 +591,8 @@ def create_docx_exam_paper(
     course_name: str = "Course Assessment",
     subject_code: str = "EXAM-101",
     outcomes: dict[str, str] = None,
-    institution_name: str = "EXAMINATION QUESTION PAPER",
+    institution_name: Optional[str] = None,
+    department_name: Optional[str] = None,
     covered_chapters: list[str] = None,
     include_source: bool = True,
     include_knowledge_dim: bool = True,
@@ -408,7 +624,13 @@ def create_docx_exam_paper(
         include_knowledge_dim = False
         include_qa_flags = False
     elif include_qa_flags is None:
-        include_qa_flags = True if str(profile).strip().lower() == "faculty" else False if str(profile).strip().lower() == "faculty" else False
+        include_qa_flags = True if str(profile).strip().lower() == "faculty" else False
+
+    # Effective Institution and Department
+    effective_inst = (institution_name or config.INSTITUTION_NAME).strip()
+    if effective_inst == "EXAMINATION QUESTION PAPER":
+        effective_inst = config.INSTITUTION_NAME.strip()
+    effective_dept = (department_name if department_name is not None else config.DEPARTMENT_NAME).strip()
 
     # Standard Margins (0.75 in)
     for section in doc.sections:
@@ -417,8 +639,30 @@ def create_docx_exam_paper(
         section.left_margin = Inches(0.75)
         section.right_margin = Inches(0.75)
 
+    # Running Header and Footer on Every Page of DOCX
+    section = doc.sections[0]
+    header = section.header
+    header_p = header.paragraphs[0]
+    header_p.text = ""
+    header_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    hr1 = header_p.add_run(f"{effective_inst.upper()}\n")
+    hr1.bold = True
+    hr1.font.size = Pt(8.5)
+    hr1.font.color.rgb = RGBColor(0x1E, 0x3A, 0x8A)
+    if effective_dept:
+        hr2 = header_p.add_run(effective_dept)
+        hr2.font.size = Pt(7.5)
+        hr2.font.color.rgb = RGBColor(0x47, 0x55, 0x69)
+
+    footer = section.footer
+    footer_p = footer.paragraphs[0]
+    footer_p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    fr = footer_p.add_run("Strictly Confidential — Examination Assessment")
+    fr.font.size = Pt(7.5)
+    fr.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
+
     clean_course = clean_course_title(course_name)
-    clean_covered = [clean_book_name(c) for c in covered_chapters] if covered_chapters else None
+    book_map = build_book_map(questions) if not is_student else {}
 
     if is_student:
         usn_p = doc.add_paragraph()
@@ -427,13 +671,19 @@ def create_docx_exam_paper(
         usn_r.font.size = Pt(9.5)
         usn_r.bold = True
 
-    # 1. Header Information
+    # 1. Header Information (Title Block on Page 1)
     title_p = doc.add_paragraph()
     title_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    title_run = title_p.add_run(f"{institution_name.upper()}\n")
+    title_run = title_p.add_run(f"{effective_inst.upper()}\n")
     title_run.bold = True
-    title_run.font.size = Pt(15)
+    title_run.font.size = Pt(14)
     title_run.font.color.rgb = RGBColor(0x1E, 0x3A, 0x8A)
+
+    if effective_dept:
+        dept_run = title_p.add_run(f"{effective_dept}\n")
+        dept_run.bold = True
+        dept_run.font.size = Pt(10)
+        dept_run.font.color.rgb = RGBColor(0x47, 0x55, 0x69)
 
     exam_banner = "SEMESTER END EXAMINATION (SEE)" if str(exam_type).upper() == "SEE" else "CONTINUOUS INTERNAL EVALUATION (CIE)"
     eb_run = title_p.add_run(f"{exam_banner}\n")
@@ -446,7 +696,7 @@ def create_docx_exam_paper(
     sub_run.font.size = Pt(11)
 
     if not is_student:
-        header_covered_str = format_covered_chapters_header(covered_chapters, questions=questions)
+        header_covered_str = format_covered_chapters_compact(covered_chapters, questions=questions, book_map=book_map)
         if header_covered_str:
             ch_p = doc.add_paragraph()
             ch_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -463,9 +713,8 @@ def create_docx_exam_paper(
     meta_table.alignment = WD_TABLE_ALIGNMENT.CENTER
     meta_table.autofit = False
 
-    col_widths = [Inches(2.3), Inches(2.3), Inches(2.3)]
-    for cell, w in zip(meta_table.rows[0].cells, col_widths):
-        cell.width = w
+    meta_col_widths = [Inches(2.33), Inches(2.34), Inches(2.33)]
+    set_docx_table_fixed_layout(meta_table, meta_col_widths)
 
     meta_cells = meta_table.rows[0].cells
     meta_cells[0].text = f"Time Allowed: {time_str}"
@@ -510,21 +759,21 @@ def create_docx_exam_paper(
 
     if is_student:
         headers = ["Q.No", "Question Text", "Marks", "BT", "CO"]
-        t_widths = [Inches(0.75), Inches(4.1), Inches(0.7), Inches(0.7), Inches(0.75)]
+        t_widths = [Inches(0.55), Inches(4.65), Inches(0.6), Inches(0.6), Inches(0.6)]
     else:
         headers = ["Q.No", "Question Text", "Marks", "BT"]
-        fixed_widths = [0.6, 0.55, 0.55]  # Q.No, Marks, BT
+        fixed_widths = [0.5, 0.5, 0.5]  # Q.No, Marks, BT
         if has_kd:
             headers.append("KD")
-            fixed_widths.append(0.75)
+            fixed_widths.append(0.65)
         headers.append("CO")
-        fixed_widths.append(0.55)
+        fixed_widths.append(0.5)
         if has_source:
             headers.append("Source")
-            fixed_widths.append(0.85)
+            fixed_widths.append(0.75)
         if has_qa:
             headers.append("QA Flags")
-            fixed_widths.append(0.75)
+            fixed_widths.append(0.6)
 
         q_w = max(2.5, 7.0 - sum(fixed_widths))
         t_widths = [Inches(fixed_widths[0]), Inches(q_w)] + [Inches(w) for w in fixed_widths[1:]]
@@ -534,8 +783,7 @@ def create_docx_exam_paper(
     q_table.alignment = WD_TABLE_ALIGNMENT.CENTER
     q_table.autofit = False
 
-    for cell, w in zip(q_table.rows[0].cells, t_widths):
-        cell.width = w
+    set_docx_table_fixed_layout(q_table, t_widths)
 
     hdr_cells = q_table.rows[0].cells
     for i, title in enumerate(headers):
@@ -608,7 +856,7 @@ def create_docx_exam_paper(
         col_idx += 1
 
         row_cells[col_idx].text = ""
-        add_docx_formatted_content(row_cells[col_idx], q.get("question", ""), default_font_size=Pt(9.5))
+        add_docx_formatted_content(row_cells[col_idx], q.get("question", ""), default_font_size=Pt(9.0))
         col_idx += 1
 
         row_cells[col_idx].text = f"[{q.get('marks', '')}]"
@@ -630,32 +878,14 @@ def create_docx_exam_paper(
         col_idx += 1
 
         if has_source:
-            ch = clean_book_name(q.get("chapter", ""))
-            if is_non_content_title(ch):
-                ch = ""
-            b_title = clean_book_name(q.get("display_label") or q.get("book_title") or "")
-            if not b_title and q.get("book_id"):
-                from ingestion.library import display_name
-                b_title = display_name(q["book_id"])
-            p_s = q.get("page_start") or q.get("page", "")
-            p_str = f"p.{p_s}" if p_s else ""
-            if b_title and ch.lower().startswith(b_title.lower()):
-                ch = ch[len(b_title):].lstrip(" -:•")
-            if b_title and ch:
-                src_label = f"{b_title} - {ch}"
-            elif ch:
-                src_label = ch
-            elif b_title:
-                src_label = b_title
-            else:
-                src_label = ""
-            src_str = f"{src_label} ({p_str})" if src_label and p_str else (src_label or p_str)
-            row_cells[col_idx].text = src_str
+            src_str = format_compact_source(q, book_map)
+            row_cells[col_idx].text = soft_break_token(src_str, insert_zwsp=True)
             row_cells[col_idx].paragraphs[0].alignment = WD_ALIGN_PARAGRAPH.CENTER
             col_idx += 1
 
         if has_qa:
-            row_cells[col_idx].text = extract_qa_flags_cell(q)
+            qa_str = extract_qa_flags_cell(q, compact=True)
+            row_cells[col_idx].text = soft_break_token(qa_str, insert_zwsp=True)
             row_cells[col_idx].paragraphs[0].alignment = WD_ALIGN_PARAGRAPH.CENTER
             for r in row_cells[col_idx].paragraphs[0].runs:
                 r.font.size = Pt(8.0)
@@ -664,7 +894,7 @@ def create_docx_exam_paper(
         for cell in row_cells:
             for p in cell.paragraphs:
                 for r in p.runs:
-                    r.font.size = Pt(9.0)
+                    r.font.size = Pt(8.5)
 
         prev_q = q
 
@@ -686,6 +916,29 @@ def create_docx_exam_paper(
     bt_run.italic = True
     bt_run.font.size = Pt(8.5)
     bt_run.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
+
+    # Legends in Faculty Copy
+    if not is_student:
+        if has_source and book_map:
+            leg_p = doc.add_paragraph()
+            leg_r1 = leg_p.add_run("Source Books Legend: ")
+            leg_r1.bold = True
+            leg_r1.font.size = Pt(8.5)
+            b_items = [f"{b_code}: {b_name}" for b_name, b_code in sorted(book_map.items(), key=lambda x: x[1])]
+            leg_r2 = leg_p.add_run("; ".join(b_items))
+            leg_r2.font.size = Pt(8.0)
+            leg_r2.font.color.rgb = RGBColor(0x47, 0x55, 0x69)
+
+        if has_qa:
+            qa_leg_p = doc.add_paragraph()
+            qa_r1 = qa_leg_p.add_run("QA Review Flags Legend: ")
+            qa_r1.bold = True
+            qa_r1.font.size = Pt(8.5)
+            qa_r2 = qa_leg_p.add_run(
+                "UNG: UNGROUNDED_TOKEN; DUP: DUPLICATE; OUT: OUTDATED; CO!: CO_MISMATCH; LINT: STEM_LINT; RUB: RUBRIC; FAIL: GENERATION_FAILED"
+            )
+            qa_r2.font.size = Pt(8.0)
+            qa_r2.font.color.rgb = RGBColor(0x47, 0x55, 0x69)
 
     # 5. Substep 2.1: Model Answers & Scheme of Evaluation (including OR format)
     has_any_answers = (include_answers or include_marking_scheme) and any(
@@ -756,11 +1009,13 @@ def create_docx_exam_paper(
                 s_table.autofit = False
 
                 if include_reasons:
-                    widths = [Inches(0.5), Inches(1.8), Inches(2.2), Inches(0.8), Inches(1.9)]
+                    widths = [Inches(0.5), Inches(1.8), Inches(2.2), Inches(0.7), Inches(1.8)]
                     headers = ["No.", "Criterion", "What Examiner Looks For", "Marks", "Reason"]
                 else:
-                    widths = [Inches(0.6), Inches(2.2), Inches(3.4), Inches(1.0)]
+                    widths = [Inches(0.6), Inches(2.2), Inches(3.2), Inches(1.0)]
                     headers = ["No.", "Criterion", "What Examiner Looks For", "Marks"]
+
+                set_docx_table_fixed_layout(s_table, widths)
 
                 # Header row
                 hdr_cells = s_table.rows[0].cells
@@ -791,14 +1046,22 @@ def create_docx_exam_paper(
                     if alts and isinstance(alts, list) and len(alts) > 0:
                         exp_text += "\n― OR ―\n" + "\n".join(f"• {a}" for a in alts)
 
+                    # Cap rubric expected text to ~120 characters
+                    if len(exp_text) > 120:
+                        exp_text = exp_text[:117].rstrip() + "..."
+
+                    reason_text = str(crit.get("reason", ""))
+                    if include_reasons and len(reason_text) > 100:
+                        reason_text = reason_text[:97].rstrip() + "..."
+
                     vals = [
                         str(crit.get("no", ri)),
                         str(crit.get("criterion", "")),
-                        exp_text,
+                        soft_break_token(exp_text, insert_zwsp=True),
                         str(c_marks),
                     ]
                     if include_reasons:
-                        vals.append(str(crit.get("reason", "")))
+                        vals.append(soft_break_token(reason_text, insert_zwsp=True))
 
                     for ci, (cell, w, val) in enumerate(zip(row_cells, widths, vals)):
                         cell.width = w
@@ -848,44 +1111,40 @@ def create_docx_exam_paper(
                         all_figs.extend(scheme["reference_figures"])
 
                     has_diagram_criterion = any(c.get("kind") == "diagram" for c in crit_list)
+                    usable_figs = [f for f in all_figs if is_figure_usable(f)]
 
-                    if all_figs:
-                        for fig_item in all_figs:
+                    if usable_figs:
+                        for fig_item in usable_figs:
                             img_p = fig_item.get("image_path")
-                            if img_p and os.path.exists(img_p):
-                                try:
-                                    doc.add_paragraph("")
-                                    doc.add_picture(img_p, width=Inches(min(5.5, 5.0)))
-                                    cap_p = doc.add_paragraph()
-                                    cap_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                                    c_run = cap_p.add_run(f"Figure: {fig_item.get('caption', 'Textbook Figure')}\n")
-                                    c_run.bold = True
-                                    c_run.font.size = Pt(8.5)
-                                    src_run = cap_p.add_run(f"Source: {fig_item.get('book_title', 'Textbook')}, Page {fig_item.get('page', '')}")
-                                    src_run.italic = True
-                                    src_run.font.size = Pt(8.0)
-                                    src_run.font.color.rgb = RGBColor(0x47, 0x55, 0x69)
-                                except Exception:
-                                    pass
+                            try:
+                                doc.add_paragraph("")
+                                doc.add_picture(img_p, width=Inches(min(5.5, 5.0)))
+                                cap_p = doc.add_paragraph()
+                                cap_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                                c_run = cap_p.add_run(f"Figure: {fig_item.get('caption', 'Textbook Figure')}\n")
+                                c_run.bold = True
+                                c_run.font.size = Pt(8.5)
+                                src_run = cap_p.add_run(f"Source: {fig_item.get('book_title', 'Textbook')}, Page {fig_item.get('page', '')}")
+                                src_run.italic = True
+                                src_run.font.size = Pt(8.0)
+                                src_run.font.color.rgb = RGBColor(0x47, 0x55, 0x69)
+                            except Exception:
+                                pass
                     elif has_diagram_criterion:
                         diag_crits = [c for c in crit_list if c.get("kind") == "diagram"]
-                        exp_labels = diag_crits[0].get("expected", "key architectural components")
+                        diag_c = diag_crits[0] if diag_crits else {}
+                        fallback_text = resolve_diagram_guidance(
+                            criterion=diag_c,
+                            scheme=scheme,
+                            question_record=q,
+                        )
                         no_fig_p = doc.add_paragraph()
                         no_fig_p.alignment = WD_ALIGN_PARAGRAPH.LEFT
-                        nf_run = no_fig_p.add_run(
-                            f"Diagram Guidance: No figure available in the textbook for this topic. "
-                            f"Expected: hand-drawn diagram showing: {exp_labels}"
-                        )
+                        prefix = "" if fallback_text.startswith("Diagram Guidance") else "Diagram Guidance: "
+                        nf_run = no_fig_p.add_run(f"{prefix}{fallback_text}")
                         nf_run.italic = True
                         nf_run.font.size = Pt(8.5)
                         nf_run.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
-
-                if scheme.get("is_fallback"):
-                    p_fb = doc.add_paragraph()
-                    r_fb = p_fb.add_run("* Auto-generated structure; review before use.")
-                    r_fb.italic = True
-                    r_fb.font.size = Pt(8.0)
-                    r_fb.font.color.rgb = RGBColor(0x94, 0xA3, 0xB8)
 
                 doc.add_paragraph("")
 
@@ -955,7 +1214,8 @@ def create_docx_exam_paper(
             t_co.alignment = WD_TABLE_ALIGNMENT.CENTER
             t_co.autofit = False
 
-            co_col_widths = [Inches(2.5), Inches(1.3), Inches(1.4), Inches(1.5)]
+            co_col_widths = [Inches(2.5), Inches(1.5), Inches(1.5), Inches(1.5)]
+            set_docx_table_fixed_layout(t_co, co_col_widths)
             for r_idx, row_data in enumerate(co_rows):
                 row_cells = t_co.rows[r_idx].cells
                 is_hdr = (r_idx == 0)
@@ -997,7 +1257,8 @@ def create_docx_exam_paper(
             t_bt.alignment = WD_TABLE_ALIGNMENT.CENTER
             t_bt.autofit = False
 
-            bt_col_widths = [Inches(2.5), Inches(1.3), Inches(1.4), Inches(1.5)]
+            bt_col_widths = [Inches(2.5), Inches(1.5), Inches(1.5), Inches(1.5)]
+            set_docx_table_fixed_layout(t_bt, bt_col_widths)
             for r_idx, row_data in enumerate(bt_rows):
                 row_cells = t_bt.rows[r_idx].cells
                 is_hdr = (r_idx == 0)
@@ -1040,7 +1301,8 @@ def create_docx_exam_paper(
             t_kd.alignment = WD_TABLE_ALIGNMENT.CENTER
             t_kd.autofit = False
 
-            kd_col_widths = [Inches(2.5), Inches(1.3), Inches(1.4), Inches(1.5)]
+            kd_col_widths = [Inches(2.5), Inches(1.5), Inches(1.5), Inches(1.5)]
+            set_docx_table_fixed_layout(t_kd, kd_col_widths)
             for r_idx, row_data in enumerate(kd_rows):
                 row_cells = t_kd.rows[r_idx].cells
                 is_hdr = (r_idx == 0)
@@ -1079,7 +1341,8 @@ def create_pdf_exam_paper(
     course_name: str = "Course Assessment",
     subject_code: str = "EXAM-101",
     outcomes: dict[str, str] = None,
-    institution_name: str = "EXAMINATION QUESTION PAPER",
+    institution_name: Optional[str] = None,
+    department_name: Optional[str] = None,
     covered_chapters: list[str] = None,
     include_source: bool = True,
     include_knowledge_dim: bool = True,
@@ -1106,7 +1369,7 @@ def create_pdf_exam_paper(
         pagesize=A4,
         leftMargin=36,
         rightMargin=36,
-        topMargin=36,
+        topMargin=46,
         bottomMargin=36,
     )
     styles = getSampleStyleSheet()
@@ -1122,6 +1385,12 @@ def create_pdf_exam_paper(
     elif include_qa_flags is None:
         include_qa_flags = True if str(profile).strip().lower() == "faculty" else False
 
+    # Effective Institution and Department
+    effective_inst = (institution_name or config.INSTITUTION_NAME).strip()
+    if effective_inst == "EXAMINATION QUESTION PAPER":
+        effective_inst = config.INSTITUTION_NAME.strip()
+    effective_dept = (department_name if department_name is not None else config.DEPARTMENT_NAME).strip()
+
     title_style = ParagraphStyle(
         "ExamTitle",
         parent=styles["Heading1"],
@@ -1130,7 +1399,10 @@ def create_pdf_exam_paper(
         alignment=1,
         textColor=colors.HexColor("#1E3A8A"),
         fontName="Helvetica-Bold",
+        wordWrap="CJK",
     )
+    title_style.splitLongWords = True
+
     sub_style = ParagraphStyle(
         "ExamSubtitle",
         parent=styles["Normal"],
@@ -1139,16 +1411,22 @@ def create_pdf_exam_paper(
         alignment=1,
         textColor=colors.HexColor("#334155"),
         fontName="Helvetica-Bold",
+        wordWrap="CJK",
     )
+    sub_style.splitLongWords = True
+
     ch_style = ParagraphStyle(
         "ExamChapters",
         parent=styles["Normal"],
-        fontSize=9,
-        leading=12,
+        fontSize=8.5,
+        leading=11.5,
         alignment=1,
         textColor=colors.HexColor("#475569"),
         fontName="Helvetica-Oblique",
+        wordWrap="CJK",
     )
+    ch_style.splitLongWords = True
+
     q_cell_style = ParagraphStyle(
         "QuestionCell",
         parent=styles["Normal"],
@@ -1156,22 +1434,31 @@ def create_pdf_exam_paper(
         leading=11,
         textColor=colors.HexColor("#0F172A"),
         fontName="Helvetica",
+        wordWrap="CJK",
     )
+    q_cell_style.splitLongWords = True
+
     q_bold_cell = ParagraphStyle(
         "QuestionCellBold",
         parent=q_cell_style,
         alignment=1,
         fontName="Helvetica-Bold",
+        wordWrap="CJK",
     )
+    q_bold_cell.splitLongWords = True
+
     hdr_style = ParagraphStyle(
         "HeaderCell",
         parent=styles["Normal"],
-        fontSize=9,
-        leading=12,
+        fontSize=8.5,
+        leading=11,
         alignment=1,
         textColor=colors.white,
         fontName="Helvetica-Bold",
+        wordWrap="CJK",
     )
+    hdr_style.splitLongWords = True
+
     unit_style = ParagraphStyle(
         "UnitCell",
         parent=styles["Normal"],
@@ -1179,8 +1466,11 @@ def create_pdf_exam_paper(
         leading=13,
         textColor=colors.HexColor("#1E3A8A"),
         fontName="Helvetica-Bold",
+        wordWrap="CJK",
     )
+    unit_style.splitLongWords = True
     part_style = unit_style
+
     or_style = ParagraphStyle(
         "OrChoiceCell",
         parent=styles["Normal"],
@@ -1189,7 +1479,10 @@ def create_pdf_exam_paper(
         alignment=1,
         textColor=colors.HexColor("#DC2626"),
         fontName="Helvetica-Bold",
+        wordWrap="CJK",
     )
+    or_style.splitLongWords = True
+
     ans_text_style = ParagraphStyle(
         "AnswerText",
         parent=styles["Normal"],
@@ -1197,7 +1490,10 @@ def create_pdf_exam_paper(
         leading=11.5,
         textColor=colors.HexColor("#1E293B"),
         fontName="Helvetica",
+        wordWrap="CJK",
     )
+    ans_text_style.splitLongWords = True
+
     ans_or_sep_style = ParagraphStyle(
         "AnswerOrSep",
         parent=styles["Normal"],
@@ -1206,7 +1502,10 @@ def create_pdf_exam_paper(
         alignment=1,
         textColor=colors.HexColor("#2563EB"),
         fontName="Helvetica-Bold",
+        wordWrap="CJK",
     )
+    ans_or_sep_style.splitLongWords = True
+
     qa_cell_style = ParagraphStyle(
         "QACellStyle",
         parent=styles["Normal"],
@@ -1215,33 +1514,49 @@ def create_pdf_exam_paper(
         alignment=1,
         textColor=colors.HexColor("#DC2626"),
         fontName="Helvetica-Bold",
+        wordWrap="CJK",
     )
+    qa_cell_style.splitLongWords = True
+
+    src_cell_style = ParagraphStyle(
+        "SourceCellStyle",
+        parent=styles["Normal"],
+        fontSize=7.5,
+        leading=9.5,
+        alignment=1,
+        textColor=colors.HexColor("#334155"),
+        fontName="Helvetica",
+        wordWrap="CJK",
+    )
+    src_cell_style.splitLongWords = True
 
     clean_course = clean_course_title(course_name)
-    clean_covered = [clean_book_name(c) for c in covered_chapters] if covered_chapters else None
+    book_map = build_book_map(questions) if not is_student else {}
 
     elements = []
     if is_student:
-        usn_data = [["USN:"] + ["" for _ in range(10)]]
-        usn_table = Table(usn_data, colWidths=[35] + [16 for _ in range(10)], rowHeights=[16])
+        usn_data = [[Paragraph("<b>USN:</b>", q_bold_cell)] + [Paragraph("", q_cell_style) for _ in range(10)]]
+        usn_table = Table(usn_data, colWidths=[35] + [16 for _ in range(10)], rowHeights=[16], hAlign="LEFT")
         usn_table.setStyle(
             TableStyle([
                 ("GRID", (1, 0), (-1, -1), 1, colors.HexColor("#0F172A")),
                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("FONTNAME", (0, 0), (0, 0), "Helvetica-Bold"),
-                ("FONTSIZE", (0, 0), (0, 0), 9),
+                ("ALIGN", (0, 0), (0, 0), "CENTER"),
             ])
         )
         elements.append(usn_table)
         elements.append(Spacer(1, 6))
 
-    elements.append(Paragraph(safe_xml_text(institution_name.upper()), title_style))
+    elements.append(Paragraph(safe_xml_text(effective_inst.upper()), title_style))
+    if effective_dept:
+        elements.append(Paragraph(safe_xml_text(effective_dept), sub_style))
+
     exam_banner = "SEMESTER END EXAMINATION (SEE)" if str(exam_type).upper() == "SEE" else "CONTINUOUS INTERNAL EVALUATION (CIE)"
     elements.append(Paragraph(exam_banner, sub_style))
     elements.append(Paragraph(f"Subject: {safe_xml_text(clean_course)} ({safe_xml_text(subject_code)})", sub_style))
 
     if not is_student:
-        header_covered_str = format_covered_chapters_header(covered_chapters, questions=questions)
+        header_covered_str = format_covered_chapters_compact(covered_chapters, questions=questions, book_map=book_map)
         if header_covered_str:
             elements.append(Paragraph(f"Syllabus / Covered Chapters: {safe_xml_text(header_covered_str)}", ch_style))
     elements.append(Spacer(1, 8))
@@ -1249,7 +1564,7 @@ def create_pdf_exam_paper(
     total_marks, q_count_text = _get_paper_header_values(questions, totals_summary)
     time_str = "1.5 Hours" if total_marks <= 30 else ("2 Hours" if total_marks <= 50 else "3 Hours")
 
-    # Meta banner
+    # Meta banner (colWidths sum to 523 pt)
     sem_str = f"Semester: {semester}" if semester else q_count_text
     meta_data = [
         [
@@ -1258,7 +1573,7 @@ def create_pdf_exam_paper(
             Paragraph(f"<b>Max. Marks:</b> {total_marks}", styles["Normal"]),
         ]
     ]
-    meta_table = Table(meta_data, colWidths=[170, 180, 170])
+    meta_table = Table(meta_data, colWidths=[170, 183, 170], hAlign="CENTER")
     meta_table.setStyle(
         TableStyle([
             ("ALIGN", (0, 0), (-1, -1), "CENTER"),
@@ -1301,7 +1616,7 @@ def create_pdf_exam_paper(
             Paragraph("BT", hdr_style),
             Paragraph("CO", hdr_style),
         ]
-        col_widths = [42, 345, 45, 45, 45]
+        col_widths = [35, 379, 36, 36, 37]
     else:
         table_headers = [
             Paragraph("Q.No", hdr_style),
@@ -1309,20 +1624,20 @@ def create_pdf_exam_paper(
             Paragraph("Marks", hdr_style),
             Paragraph("BT", hdr_style),
         ]
-        fixed_widths = [34, 36, 36]  # Q.No, Marks, BT
+        fixed_widths = [32, 32, 32]  # Q.No, Marks, BT
         if has_kd:
             table_headers.append(Paragraph("KD", hdr_style))
-            fixed_widths.append(58)
+            fixed_widths.append(46)
         table_headers.append(Paragraph("CO", hdr_style))
-        fixed_widths.append(36)
+        fixed_widths.append(34)
         if has_source:
             table_headers.append(Paragraph("Source", hdr_style))
-            fixed_widths.append(72)
+            fixed_widths.append(58)
         if has_qa:
             table_headers.append(Paragraph("QA Flags", hdr_style))
-            fixed_widths.append(66)
+            fixed_widths.append(44)
 
-        q_w = max(180, 522 - sum(fixed_widths))
+        q_w = 523 - sum(fixed_widths)
         col_widths = [fixed_widths[0], q_w] + fixed_widths[1:]
 
     table_data = [table_headers]
@@ -1337,7 +1652,7 @@ def create_pdf_exam_paper(
             current_unit = q_unit
             row_idx = len(table_data)
             unit_rows_indices.append(row_idx)
-            empty_cells = [""] * (len(col_widths) - 1)
+            empty_cells = [Paragraph("", q_cell_style) for _ in range(len(col_widths) - 1)]
             table_data.append([
                 Paragraph(f"UNIT {current_unit}", unit_style),
                 *empty_cells,
@@ -1355,7 +1670,7 @@ def create_pdf_exam_paper(
             ):
                 or_idx = len(table_data)
                 or_rows_indices.append(or_idx)
-                empty_cells = [""] * (len(col_widths) - 1)
+                empty_cells = [Paragraph("", q_cell_style) for _ in range(len(col_widths) - 1)]
                 table_data.append([
                     Paragraph("— OR —", or_style),
                     *empty_cells,
@@ -1375,30 +1690,16 @@ def create_pdf_exam_paper(
         row.append(Paragraph(safe_xml_text(str(q.get("co", ""))), q_bold_cell))
 
         if has_source:
-            ch = clean_book_name(q.get("chapter", ""))
-            if is_non_content_title(ch):
-                ch = ""
-            b_title = clean_book_name(q.get("display_label") or q.get("book_title") or "")
-            if not b_title and q.get("book_id"):
-                from ingestion.library import display_name
-                b_title = display_name(q["book_id"])
-            p_s = q.get("page_start") or q.get("page", "")
-            p_str = f"p.{p_s}" if p_s else ""
-            if b_title and ch.lower().startswith(b_title.lower()):
-                ch = ch[len(b_title):].lstrip(" -:•")
-            if b_title and ch:
-                src_label = f"{b_title} - {ch}"
-            elif ch:
-                src_label = ch
-            elif b_title:
-                src_label = b_title
-            else:
-                src_label = ""
-            src_str = f"{src_label} ({p_str})" if src_label and p_str else (src_label or p_str)
-            row.append(Paragraph(safe_xml_text(src_str), q_cell_style))
+            src_str = format_compact_source(q, book_map)
+            if len(src_str) > 28:
+                src_str = src_str[:25].rstrip() + "..."
+            row.append(Paragraph(safe_xml_text(src_str), src_cell_style))
 
         if has_qa:
-            row.append(Paragraph(safe_xml_text(extract_qa_flags_cell(q)), qa_cell_style))
+            qa_str = extract_qa_flags_cell(q, compact=True)
+            if len(qa_str) > 22:
+                qa_str = qa_str[:19].rstrip() + "..."
+            row.append(Paragraph(safe_xml_text(qa_str), qa_cell_style))
 
         table_data.append(row)
         prev_q = q
@@ -1407,8 +1708,8 @@ def create_pdf_exam_paper(
         ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E3A8A")),
         ("ALIGN", (0, 0), (-1, -1), "LEFT"),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("TOPPADDING", (0, 0), (-1, -1), 4),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ("TOPPADDING", (0, 0), (-1, -1), 3),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
         ("LEFTPADDING", (0, 0), (-1, -1), 3),
         ("RIGHTPADDING", (0, 0), (-1, -1), 3),
         ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
@@ -1423,17 +1724,17 @@ def create_pdf_exam_paper(
         t_style.append(("BACKGROUND", (0, or_idx), (-1, or_idx), colors.HexColor("#FEF2F2")))
         t_style.append(("ALIGN", (0, or_idx), (-1, or_idx), "CENTER"))
 
-    q_table = Table(table_data, colWidths=col_widths, repeatRows=1, splitByRow=1)
+    q_table = Table(table_data, colWidths=col_widths, repeatRows=1, splitByRow=1, hAlign="CENTER")
     q_table.setStyle(TableStyle(t_style))
     elements.append(q_table)
 
     if outcomes:
-        elements.append(Spacer(1, 12))
+        elements.append(Spacer(1, 10))
         elements.append(Paragraph("<b>Course Outcomes (CO / LO) Reference:</b>", styles["Normal"]))
         for code, desc in outcomes.items():
             elements.append(Paragraph(f"• <b>{safe_xml_text(code)}</b>: {safe_xml_text(desc)}", styles["Normal"]))
 
-    elements.append(Spacer(1, 8))
+    elements.append(Spacer(1, 6))
     elements.append(
         Paragraph(
             "<i>Revised Bloom's Taxonomy (Anderson & Krathwohl, 2001): Cognitive (L1-Remember to L6-Create) | "
@@ -1441,6 +1742,21 @@ def create_pdf_exam_paper(
             styles["Normal"],
         )
     )
+
+    # Legends in Faculty Copy
+    if not is_student:
+        if has_source and book_map:
+            b_items = [f"<b>{b_code}:</b> {safe_xml_text(b_name)}" for b_name, b_code in sorted(book_map.items(), key=lambda x: x[1])]
+            elements.append(Paragraph(f"<b>Source Books Legend:</b> {'; '.join(b_items)}", ch_style))
+        if has_qa:
+            elements.append(
+                Paragraph(
+                    "<b>QA Review Flags Legend:</b> <b>UNG:</b> UNGROUNDED_TOKEN; <b>DUP:</b> DUPLICATE; "
+                    "<b>OUT:</b> OUTDATED; <b>CO!:</b> CO_MISMATCH; <b>LINT:</b> STEM_LINT; <b>RUB:</b> RUBRIC; "
+                    "<b>FAIL:</b> GENERATION_FAILED",
+                    ch_style,
+                )
+            )
 
     # 5. Substep 2.1: Model Answers in PDF
     has_any_answers = (include_answers or include_marking_scheme) and any(
@@ -1487,10 +1803,10 @@ def create_pdf_exam_paper(
 
                 if include_reasons:
                     hdr_row = ["No.", "Criterion", "What Examiner Looks For", "Marks", "Reason"]
-                    sch_col_widths = [30, 110, 175, 45, 160]
+                    sch_col_widths = [28, 95, 185, 35, 180]
                 else:
                     hdr_row = ["No.", "Criterion", "What Examiner Looks For", "Marks"]
-                    sch_col_widths = [35, 145, 270, 70]
+                    sch_col_widths = [30, 135, 318, 40]
 
                 sch_flow_data.append([
                     Paragraph(f"<b>{safe_xml_text(h)}</b>", hdr_style) for h in hdr_row
@@ -1515,6 +1831,14 @@ def create_pdf_exam_paper(
                     else:
                         exp_text = safe_xml_text(exp_text)
 
+                    # Cap rubric expected text to ~120 characters
+                    if len(exp_text) > 120:
+                        exp_text = exp_text[:117].rstrip() + "..."
+
+                    r_text = str(crit.get("reason", ""))
+                    if include_reasons and len(r_text) > 100:
+                        r_text = r_text[:97].rstrip() + "..."
+
                     row_vals = [
                         safe_xml_text(str(crit.get("no", ri))),
                         safe_xml_text(str(crit.get("criterion", ""))),
@@ -1522,7 +1846,7 @@ def create_pdf_exam_paper(
                         safe_xml_text(str(c_marks)),
                     ]
                     if include_reasons:
-                        row_vals.append(safe_xml_text(str(crit.get("reason", ""))))
+                        row_vals.append(safe_xml_text(r_text))
 
                     sch_flow_data.append([
                         Paragraph(v, q_bold_cell if ci in (0, 3) else q_cell_style)
@@ -1541,7 +1865,7 @@ def create_pdf_exam_paper(
                     Paragraph(v, q_bold_cell) for v in tot_row
                 ])
 
-                t_sch = Table(sch_flow_data, colWidths=sch_col_widths, repeatRows=1, splitByRow=1)
+                t_sch = Table(sch_flow_data, colWidths=sch_col_widths, repeatRows=1, splitByRow=1, hAlign="CENTER")
                 t_sch.setStyle(TableStyle([
                     ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E3A8A")),
                     ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#F1F5F9")),
@@ -1558,10 +1882,6 @@ def create_pdf_exam_paper(
                     elements.append(Spacer(1, 2))
                     elements.append(Paragraph(f"<i>Examiner Guidance: {safe_xml_text(scheme['notes'])}</i>", styles["Normal"]))
 
-                if scheme.get("is_fallback"):
-                    elements.append(Spacer(1, 2))
-                    elements.append(Paragraph("<i>* Auto-generated structure; review before use.</i>", styles["Normal"]))
-
                 # Textbook Diagram / Figure rendering
                 if include_figures:
                     all_figs = []
@@ -1572,31 +1892,36 @@ def create_pdf_exam_paper(
                         all_figs.extend(scheme["reference_figures"])
 
                     has_diagram_criterion = any(c.get("kind") == "diagram" for c in crit_list)
+                    usable_figs = [f for f in all_figs if is_figure_usable(f)]
 
-                    if all_figs:
-                        for fig_item in all_figs:
+                    if usable_figs:
+                        for fig_item in usable_figs:
                             img_p = fig_item.get("image_path")
-                            if img_p and os.path.exists(img_p):
-                                try:
-                                    img_flow = [
-                                        RLImage(img_p, width=min(450, 400), height=min(260, 230), kind="proportional"),
-                                        Paragraph(
-                                            f"<b>Figure:</b> {safe_xml_text(fig_item.get('caption', 'Diagram'))} | "
-                                            f"<i>Source: {safe_xml_text(fig_item.get('book_title', 'Textbook'))}, Page {fig_item.get('page', '')}</i>",
-                                            styles["Normal"]
-                                        ),
-                                    ]
-                                    elements.append(Spacer(1, 4))
-                                    elements.append(KeepTogether(img_flow))
-                                except Exception:
-                                    pass
+                            try:
+                                img_flow = [
+                                    RLImage(img_p, width=min(450, 400), height=min(260, 230), kind="proportional"),
+                                    Paragraph(
+                                        f"<b>Figure:</b> {safe_xml_text(fig_item.get('caption', 'Diagram'))} | "
+                                        f"<i>Source: {safe_xml_text(fig_item.get('book_title', 'Textbook'))}, Page {fig_item.get('page', '')}</i>",
+                                        styles["Normal"]
+                                    ),
+                                ]
+                                elements.append(Spacer(1, 4))
+                                elements.append(KeepTogether(img_flow))
+                            except Exception:
+                                pass
                     elif has_diagram_criterion:
                         diag_crits = [c for c in crit_list if c.get("kind") == "diagram"]
-                        exp_labels = diag_crits[0].get("expected", "key architectural components")
+                        diag_c = diag_crits[0] if diag_crits else {}
+                        fallback_text = resolve_diagram_guidance(
+                            criterion=diag_c,
+                            scheme=scheme,
+                            question_record=q,
+                        )
+                        prefix = "" if fallback_text.startswith("Diagram Guidance") else "Diagram Guidance: "
                         elements.append(Spacer(1, 3))
                         elements.append(Paragraph(
-                            f"<i>Diagram Guidance: No figure available in the textbook for this topic. "
-                            f"Expected: hand-drawn diagram showing: {safe_xml_text(exp_labels)}</i>",
+                            f"<i><b>{safe_xml_text(prefix)}</b>{safe_xml_text(fallback_text)}</i>",
                             styles["Normal"]
                         ))
 
@@ -1625,7 +1950,6 @@ def create_pdf_exam_paper(
             elements.append(Spacer(1, 8))
             prev_ans_q = q
 
-
     # 6. Substep 2.2: Cumulative Totals Tables in PDF
     if include_totals:
         from totals import summarize, totals_table_rows
@@ -1646,7 +1970,7 @@ def create_pdf_exam_paper(
         )
         elements.append(Spacer(1, 10))
 
-        # Render CO table
+        # Render CO table (colWidths sum to 523 pt)
         if co_rows:
             elements.append(Paragraph("<b>1. Course Outcomes (CO) Distribution:</b>", styles["Normal"]))
             elements.append(Spacer(1, 4))
@@ -1655,7 +1979,7 @@ def create_pdf_exam_paper(
                  for c in row]
                 for r_i, row in enumerate(co_rows)
             ]
-            t_co = Table(co_flow_data, colWidths=[180, 100, 110, 110], repeatRows=1, splitByRow=1)
+            t_co = Table(co_flow_data, colWidths=[183, 110, 115, 115], repeatRows=1, splitByRow=1, hAlign="CENTER")
             t_co.setStyle(TableStyle([
                 ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E3A8A")),
                 ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#F1F5F9")),
@@ -1668,7 +1992,7 @@ def create_pdf_exam_paper(
             elements.append(t_co)
             elements.append(Spacer(1, 10))
 
-        # Render BT table
+        # Render BT table (colWidths sum to 523 pt)
         if bt_rows:
             elements.append(Paragraph("<b>2. Bloom's Taxonomy (BT) Cognitive Distribution:</b>", styles["Normal"]))
             elements.append(Spacer(1, 4))
@@ -1677,7 +2001,7 @@ def create_pdf_exam_paper(
                  for c in row]
                 for r_i, row in enumerate(bt_rows)
             ]
-            t_bt = Table(bt_flow_data, colWidths=[180, 100, 110, 110], repeatRows=1, splitByRow=1)
+            t_bt = Table(bt_flow_data, colWidths=[183, 110, 115, 115], repeatRows=1, splitByRow=1, hAlign="CENTER")
             t_bt.setStyle(TableStyle([
                 ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E3A8A")),
                 ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#F1F5F9")),
@@ -1690,7 +2014,7 @@ def create_pdf_exam_paper(
             elements.append(t_bt)
             elements.append(Spacer(1, 10))
 
-        # Render KD table
+        # Render KD table (colWidths sum to 523 pt)
         kd_rows = table_rows_dict.get("kd_table", [])
         if kd_rows:
             elements.append(Paragraph("<b>3. Knowledge Dimension (KD) Distribution:</b>", styles["Normal"]))
@@ -1700,7 +2024,7 @@ def create_pdf_exam_paper(
                  for c in row]
                 for r_i, row in enumerate(kd_rows)
             ]
-            t_kd = Table(kd_flow_data, colWidths=[180, 100, 110, 110], repeatRows=1, splitByRow=1)
+            t_kd = Table(kd_flow_data, colWidths=[183, 110, 115, 115], repeatRows=1, splitByRow=1, hAlign="CENTER")
             t_kd.setStyle(TableStyle([
                 ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E3A8A")),
                 ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#F1F5F9")),
@@ -1712,7 +2036,8 @@ def create_pdf_exam_paper(
             ]))
             elements.append(t_kd)
 
-    doc.build(elements)
+    doc.build(elements, canvasmaker=make_header_canvas_class(effective_inst, effective_dept))
+    return buf.getvalue()
     return buf.getvalue()
 
 

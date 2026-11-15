@@ -62,6 +62,19 @@ FIGURE_MAX_PER_QUESTION: int = int(os.getenv("FIGURE_MAX_PER_QUESTION", "2"))
 FIGURE_MAX_WIDTH_PX: int = int(os.getenv("FIGURE_MAX_WIDTH_PX", "1400"))
 FIGURE_DPI: int = int(os.getenv("FIGURE_DPI", "150"))
 
+# Diagram Fallback Configuration
+DIAGRAM_FALLBACK_PROVIDER: str = os.getenv("DIAGRAM_FALLBACK_PROVIDER", "ollama").lower().strip()
+DIAGRAM_FALLBACK_MODEL: str = os.getenv("DIAGRAM_FALLBACK_MODEL", "").strip()
+DIAGRAM_FALLBACK_ENDPOINT: str = os.getenv("DIAGRAM_FALLBACK_ENDPOINT", "").strip()
+DIAGRAM_FALLBACK_API_KEY: str = os.getenv("DIAGRAM_FALLBACK_API_KEY", "").strip()
+DIAGRAM_FALLBACK_TIMEOUT: int = int(os.getenv("DIAGRAM_FALLBACK_TIMEOUT", "15"))
+
+# Institution & Center Details
+INSTITUTION_NAME = os.getenv("INSTITUTION_NAME", "Center of Excellence (CoE), AIML, Boston")
+DEPARTMENT_NAME = os.getenv("DEPARTMENT_NAME", "Department of Master of Computer Applications")
+
+
+
 
 
 

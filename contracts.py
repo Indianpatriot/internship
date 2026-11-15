@@ -43,6 +43,7 @@ class SchemeCriterion(TypedDict, total=False):
     partial_credit: Optional[str]
     alternatives: Optional[list[str]]
     figures: Optional[list[dict[str, Any]]]
+    diagram_fallback: Optional[str]
 
 
 class MarkingScheme(TypedDict, total=False):
@@ -52,6 +53,7 @@ class MarkingScheme(TypedDict, total=False):
     notes: Optional[str]
     is_fallback: Optional[bool]
     reference_figures: Optional[list[dict[str, Any]]]
+    diagram_fallback: Optional[str]
 
 
 class Figure(TypedDict, total=False):
