@@ -68,9 +68,13 @@ def build_chapter_5(doc):
         "Figure 5.4 details the entity-relationship architecture and schema hierarchies governing the internal data structures, including PaperPreset, Slot, QuestionRecord, MarkingScheme, SchemeCriterion, and Figure.",
         space_after=8
     )
-    fig_54_path = os.path.join(DIAGRAMS_DIR, "fig_5_4_data_models.png")
-    if os.path.exists(fig_54_path):
-        add_image_figure(doc, fig_54_path, "5.4", "Core Data Models, Schemas & Entity Relationships", width_inches=6.3)
+    fig_54a_path = os.path.join(DIAGRAMS_DIR, "fig_5_4a_blueprint_models.png")
+    if os.path.exists(fig_54a_path):
+        add_image_figure(doc, fig_54a_path, "5.4a", "Core Data Models - Blueprint and Planning Entities", width_inches=6.1)
+
+    fig_54b_path = os.path.join(DIAGRAMS_DIR, "fig_5_4b_record_models.png")
+    if os.path.exists(fig_54b_path):
+        add_image_figure(doc, fig_54b_path, "5.4b", "Core Data Models - Question, Rubric and Multimodal Asset Entities", width_inches=6.2)
 
     add_h3(doc, "5.2.4 Revised Bloom's Two-Dimensional Taxonomy Matrix")
     add_body_p(doc,
@@ -279,7 +283,7 @@ def build_chapter_7(doc):
     
     add_h2(doc, "7.1 Test cases")
     add_body_p(doc,
-        "To guarantee high reliability, mathematical determinism, and pedagogical rigor, the project employs a comprehensive test suite executed through pytest. Table 7.1 details the test cases across unit, integration, validation, and layout categories, recording genuine execution outcomes.",
+        "To verify software reliability, mathematical determinism, and pedagogical alignment, the project employs a comprehensive test suite executed through pytest. Table 7.1 details the test cases across unit, integration, validation, and layout categories, recording genuine execution outcomes.",
         space_after=8
     )
     headers_t71 = ["Test ID", "Test Module & Target", "Test Input & Preconditions", "Expected Behavioral Outcome", "Actual Result"]
@@ -308,30 +312,44 @@ def build_chapter_7(doc):
 
     add_h2(doc, "7.2 Testing and Validations")
     add_body_p(doc,
-        "The automated test suite comprises 259 tests organized across 32 test modules in tests/. Executed via pytest in the Python 3.12 virtual environment, the entire suite completes in approximately 22.55 seconds with zero failures (100% pass rate). Table 7.2 presents the module-wise distribution of passing tests.",
+        "The automated test suite comprises 259 tests organized across 32 test files in tests/. Executed via pytest in the Python 3.12 virtual environment, the entire suite completes in approximately 22.55 seconds with zero failures (100% pass rate). Table 7.2 presents the module-wise distribution of passing tests across all 32 test files.",
         space_after=8
     )
-    headers_t72 = ["Test Module", "Test Focus Area", "Passing Tests", "Status"]
+    headers_t72 = ["Test Module File", "Test Focus Area & Key Verifications", "Passing Tests", "Status"]
     data_t72 = [
-        ["tests/test_answers.py", "Model answer generation, OR splitting, answer depth parity", "9", "PASSED"],
+        ["tests/test_answers.py", "Model answer generation, OR splitting, depth parity", "9", "PASSED"],
         ["tests/test_blooms.py", "Verb bank uniqueness, normalization, sampling, level validation", "4", "PASSED"],
-        ["tests/test_blueprint.py", "50M & 100M presets, mirror property, deficit balancing, seeds", "16", "PASSED"],
+        ["tests/test_blueprint.py", "50M & 100M presets, mirror property, deficit balancing, seeds", "17", "PASSED"],
         ["tests/test_chapter_filter.py", "Multi-book chapter selection, page ranges, filter summaries", "5", "PASSED"],
-        ["tests/test_content_quality_fixes.py", "Slot retention, duplicate detection, CO alignment, deictic ban", "11", "PASSED"],
-        ["tests/test_content_quality_part_e.py", "Hallucinated token flagging, technical term extraction", "5", "PASSED"],
-        ["tests/test_content_quality_phase2.py", "Phase 2 quality regressions and groundedness checks", "10", "PASSED"],
-        ["tests/test_diagram_fallback.py", "Figure usability, multi-provider fallbacks, network errors, timeouts", "19", "PASSED"],
-        ["tests/test_export_overflow.py", "PyMuPDF bbox margin validation, cell wrapping, soft breaks", "14", "PASSED"],
-        ["tests/test_generation_diagnostics.py", "Inference timeouts, worker clamping, call budgets", "12", "PASSED"],
-        ["tests/test_ingestion_figures.py", "Vector and raster figure extraction, caption indexing", "8", "PASSED"],
-        ["tests/test_library.py", "Multi-textbook loading, SHA-256 caching, chapter listing", "11", "PASSED"],
-        ["tests/test_page_filter.py", "Front-matter exclusion, TOC detection, index filtering", "15", "PASSED"],
-        ["tests/test_regressions.py", "Historical bug fix regressions and mapping integrations", "18", "PASSED"],
+        ["tests/test_content_quality_fixes.py", "Slot retention, duplicate detection, CO alignment, deictic ban", "14", "PASSED"],
+        ["tests/test_content_quality_part_e.py", "Hallucinated token flagging, technical term extraction", "10", "PASSED"],
+        ["tests/test_content_quality_phase2.py", "Phase 2 quality regressions and groundedness checks", "16", "PASSED"],
+        ["tests/test_diagram_fallback.py", "Figure usability, multi-provider fallbacks, network timeouts", "19", "PASSED"],
+        ["tests/test_export.py", "DOCX & PDF export formatting, cell wrapping, soft breakpoints", "10", "PASSED"],
+        ["tests/test_figures.py", "Vector and raster figure extraction, caption indexing", "6", "PASSED"],
+        ["tests/test_generation.py", "End-to-end question generation pipelines and contracts", "4", "PASSED"],
+        ["tests/test_generation_diagnostics.py", "Inference timeouts, worker clamping, call budgets", "10", "PASSED"],
+        ["tests/test_generation_stability.py", "Stability benchmarks, memory retention, stream watchdog", "13", "PASSED"],
+        ["tests/test_ingestion.py", "PDF text parsing, structural layout, font size heuristics", "4", "PASSED"],
+        ["tests/test_library.py", "Multi-textbook loading, SHA-256 caching, chapter listing", "9", "PASSED"],
+        ["tests/test_llm_mapper.py", "LLM-assisted syllabus topic mapping and confidence scoring", "5", "PASSED"],
+        ["tests/test_marking_scheme.py", "Criteria point sums, pedagogical reason validation", "7", "PASSED"],
+        ["tests/test_multibook.py", "Multi-book cross-referencing and syllabus alignment", "4", "PASSED"],
+        ["tests/test_optional_mapping.py", "Optional unit mapping and fallback heuristics", "5", "PASSED"],
+        ["tests/test_page_filter.py", "Front-matter exclusion, TOC detection, index filtering", "10", "PASSED"],
+        ["tests/test_paper_preset.py", "Preset data contracts and mark allocation structures", "5", "PASSED"],
+        ["tests/test_perf.py", "Performance benchmarks and timing constraints", "3", "PASSED"],
+        ["tests/test_performance.py", "Concurrency clamping and memory profile constraints", "4", "PASSED"],
+        ["tests/test_performance_pipeline.py", "End-to-end pipeline latency and throughput", "4", "PASSED"],
+        ["tests/test_regenerate_missing_slots.py", "Unfilled slot recovery, merge order and retry handling", "6", "PASSED"],
+        ["tests/test_regressions.py", "Historical bug fix regressions and mapping integrations", "22", "PASSED"],
         ["tests/test_retrieval.py", "BGE dense vector scoring, edge cases, cosine thresholds", "2", "PASSED"],
         ["tests/test_revised_blooms.py", "2D taxonomy matrix, knowledge dimensions, KD prompts", "10", "PASSED"],
         ["tests/test_scheme.py", "Syllabus PDF parsing, topic semantic mapping, fallbacks", "9", "PASSED"],
-        ["tests/test_slots.py & test_totals.py", "Slot generation, cumulative totals, choice weighting, deviations", "81", "PASSED"],
-        ["Total Passing Test Suite", "Comprehensive System Verification (32 test modules, Duration: ~22.55s)", "259", "100% PASS"],
+        ["tests/test_slots.py", "Slot generation, placeholder handling and blueprint constraints", "3", "PASSED"],
+        ["tests/test_totals.py", "Cumulative totals, choice weighting, deviation analysis", "6", "PASSED"],
+        ["tests/test_unit_coherence.py", "Unit source partitioning and chapter coverage balance", "4", "PASSED"],
+        ["Total Passing Test Suite", "Comprehensive System Verification (32 test files, Duration: ~22.55s)", "259", "100% PASS"],
     ]
     add_custom_table(doc, "7.2", "Pytest Automated Test Suite Summary Across Functional Modules", headers_t72, data_t72, [1.8, 2.6, 1.1, 1.0])
 
@@ -339,7 +357,7 @@ def build_chapter_8(doc):
     doc.add_page_break()
     add_h1(doc, "Chapter 8: Conclusion")
     add_body_p(doc,
-        "This internship project has successfully developed, verified, and delivered a local, air-gapped, zero-cost Retrieval-Augmented Generation (RAG) Question Paper Generator tailored for academic institutions following Outcome-Based Education (OBE). Built and tested at RVCE Boston AI Research and Business Solutions, the system provides a robust technological solution to the long-standing tension between academic automation and intellectual property confidentiality.",
+        "This internship project has successfully developed, verified, and delivered a local, zero-cost Retrieval-Augmented Generation (RAG) Question Paper Generator that runs locally and offline by default tailored for academic institutions following Outcome-Based Education (OBE). Built and tested at RVCE Boston AI Research and Business Solutions, the system provides a robust technological solution to the long-standing tension between academic automation and intellectual property confidentiality.",
         space_after=8
     )
     add_body_p(doc,

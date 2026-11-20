@@ -392,3 +392,4 @@ def attach_diagram_fallbacks_to_scheme(
             )
             crit["diagram_fallback"] = fallback
             scheme["diagram_fallback"] = fallback
+

@@ -74,26 +74,6 @@ digraph SystemArchitecture {
         l5_5 [label="Academic PDF Builder\\n(ReportLab Canvas & Header)"];
     }
 
-    // Direct, clean layer-to-layer connections without crossing
-    l1_1 -> l2_1 [style=invis];
-    l1_2 -> l2_2 [style=invis];
-    l1_3 -> l2_3 [style=invis];
-    l1_4 -> l2_4 [style=invis];
-    l1_5 -> l2_5 [style=invis];
-
-    l2_1 -> l3_1 [style=invis];
-    l2_3 -> l3_3 [style=invis];
-    l2_5 -> l3_5 [style=invis];
-
-    l3_1 -> l4_1 [style=invis];
-    l3_3 -> l4_3 [style=invis];
-    l3_5 -> l4_5 [style=invis];
-
-    l4_1 -> l5_1 [style=invis];
-    l4_3 -> l5_3 [style=invis];
-    l4_5 -> l5_5 [style=invis];
-
-    // Clean inter-layer spine arrows
     l1_3 -> l2_1 [label=" Target Specs "];
     l2_3 -> l3_3 [label=" Unit Chunks "];
     l3_4 -> l4_1 [label=" Scored Passages "];
@@ -197,7 +177,6 @@ digraph DFDLevel1 {
         style=invis;
     }
 
-    // Connectors
     faculty -> p1 [label="Upload PDFs"];
     faculty -> p3 [label="Blueprint Targets"];
     p1 -> p2 [label="Raw Text"];
@@ -220,154 +199,168 @@ digraph DFDLevel1 {
 }
 `;
 
-// 5.2 End-to-End Generation and Validation Workflow: Clean flowchart, typo fixed ("Budget Budget <= 6" -> "Retry (Budget <= 6)")
+// 5.2 End-to-End Generation and Validation Workflow: Compact 3-stage layout, wide boxes
 const DOT_FIG_5_2 = `
 digraph WorkflowDiagram {
     rankdir=TB;
-    nodesep=0.3;
+    newrank=true;
+    nodesep=0.35;
     ranksep=0.3;
     fontname="Helvetica,Arial,sans-serif";
-    node [fontname="Helvetica,Arial,sans-serif", fontsize=9, shape=box, style="filled,rounded", penwidth=1.1, margin="0.12,0.08"];
-    edge [fontname="Helvetica,Arial,sans-serif", fontsize=8, color="#2B6CB0", penwidth=1.1, arrowsize=0.75];
+    node [fontname="Helvetica,Arial,sans-serif", fontsize=8.5, shape=box, style="filled,rounded", penwidth=1.1, margin="0.12,0.06"];
+    edge [fontname="Helvetica,Arial,sans-serif", fontsize=8, color="#2B6CB0", penwidth=1.1, arrowsize=0.7];
 
-    subgraph cluster_workflow {
-        label="End-to-End Generation and Validation Workflow";
-        fontsize=11; fontname="Helvetica-Bold"; fontcolor="#1A365D"; style="filled,rounded"; fillcolor="#F7FAFC"; color="#CBD5E0"; penwidth=1.3;
-
-        step1 [label="1. Faculty Configures Blueprint Parameters (Preset 50M/100M, BT Ranges, CO Targets)", fillcolor="#EBF8FF", color="#3182CE"];
-        step2 [label="2. Greedy Deficit Engine Allocates Units, Marks, Bloom Levels & Mirrored Choice Pairs", fillcolor="#E6FFFA", color="#319795"];
-        step3 [label="3. Unit-Source Filter Selects Candidate Text Chunks Matching Mapped Book & Chapters", fillcolor="#F0FFF4", color="#38A169"];
-        step4 [label="4. Top Semantic Chunks Ranked by Course Outcome Relevance Vectors (BGE Embeddings)", fillcolor="#F0FFF4", color="#38A169"];
-        step5 [label="5. Prompt Assembly Synthesizes Question Request with Target Bloom Verb & Knowledge Dimension", fillcolor="#FAF5FF", color="#805AD5"];
-        step6 [label="6. Local Ollama LLM Generates Draft Question Stem (llama3.1:8b, Inactivity Watchdog <= 60s)", fillcolor="#FAF5FF", color="#805AD5"];
-        step7 [label="7. Quality Validator Verifies Question: Bloom Verb Compliance, Cosine Sim < 0.85 & Deictic Ban", fillcolor="#FFF5F5", color="#E53E3E"];
-        
-        step8_branch [label="Quality Decision: Valid Question Stem?", shape=diamond, fillcolor="#FEFCBF", color="#D69E2E", style=filled];
-        step8_retry  [label="7a. Retry Generation with Shifted Verb & New Seed (Budget <= 6)", fillcolor="#FED7D7", color="#E53E3E"];
-        
-        step9 [label="8. Grounded Model Answer Synthesizer Crafts Solutions with Parity-Checked OR Branches", fillcolor="#FAF5FF", color="#805AD5"];
-        step10[label="9. Itemized Marking Scheme Formulated: Criteria Rubrics, Expected Points, Marks & Reasons", fillcolor="#FAF5FF", color="#805AD5"];
-        step11[label="10. Diagram Usability Checker Inspects Figures; Triggers Grounded Diagram Text Fallback if Absent", fillcolor="#FEFCBF", color="#D69E2E"];
-        step12[label="11. Scheme Verification Confirms Criteria Marks Sum Exactly to Question Total Marks", fillcolor="#E6FFFA", color="#319795"];
-        step13[label="12. Dual-Format Document Builder Assembles Student & Faculty Copies with Anti-Overflow Rules", fillcolor="#EBF8FF", color="#3182CE"];
-        step14[label="13. Faculty Inspects, Edits, and Exports Publication-Ready Assessment Packages (.docx / .pdf)", fillcolor="#EDF2F7", color="#2C5282"];
-
-        step1 -> step2 -> step3 -> step4 -> step5 -> step6 -> step7 -> step8_branch;
-        step8_branch -> step8_retry [label=" FAIL ", color="#E53E3E", fontcolor="#E53E3E"];
-        step8_retry -> step5 [label=" Re-sample ", color="#E53E3E", style=dashed];
-        step8_branch -> step9 [label=" PASS ", color="#38A169", fontcolor="#38A169"];
-        step9 -> step10 -> step11 -> step12 -> step13 -> step14;
+    subgraph cluster_stage1 {
+        label="Phase 1: Planning & Semantic Retrieval";
+        fontsize=9.5; fontname="Helvetica-Bold"; fontcolor="#1A365D"; style="filled,rounded"; fillcolor="#F7FAFC"; color="#3182CE";
+        s1 [label="1. Faculty Configures Parameters\\n(50M/100M Preset, BT & CO Weights)", fillcolor="#EBF8FF", color="#3182CE", width=2.7];
+        s2 [label="2. Greedy Deficit Blueprint Engine\\nAllocates Slots & Cognitive Levels", fillcolor="#E6FFFA", color="#319795", width=2.7];
+        s3 [label="3. Unit-Source Filter\\nSelects Mapped Textbook Chunks", fillcolor="#F0FFF4", color="#38A169", width=2.7];
+        s4 [label="4. BGE Dense Vector Embeddings\\nRank Semantic Top Passages", fillcolor="#F0FFF4", color="#38A169", width=2.7];
+        s1 -> s2 -> s3 -> s4;
     }
+
+    subgraph cluster_stage2 {
+        label="Phase 2: LLM Generation & Quality Validation";
+        fontsize=9.5; fontname="Helvetica-Bold"; fontcolor="#44337A"; style="filled,rounded"; fillcolor="#FAF5FF"; color="#805AD5";
+        s5 [label="5. Synthesize Question Prompt\\n(Bloom Verb + Knowledge Dimension)", fillcolor="#FAF5FF", color="#805AD5", width=2.8];
+        s6 [label="6. Local Ollama LLM Stream\\n(llama3.1:8b, Inactivity Watchdog <= 60s)", fillcolor="#FAF5FF", color="#805AD5", width=2.8];
+        s7 [label="7. Quality Validator Audit\\n(Verb, Cosine < 0.85, Deictic Ban)", fillcolor="#FFF5F5", color="#E53E3E", width=2.8];
+        s8_branch [label="Quality Decision:\\nValid Stem?", shape=diamond, fillcolor="#FEFCBF", color="#D69E2E", width=1.6];
+        s8_retry  [label="7a. Retry (Budget <= 6)\\nShift Verb & Resample Seed", fillcolor="#FED7D7", color="#E53E3E", width=2.8];
+
+        s5 -> s6 -> s7 -> s8_branch;
+        s8_branch -> s8_retry [label="FAIL", color="#E53E3E", fontcolor="#E53E3E"];
+        s8_retry -> s5 [label="Retry", color="#E53E3E", style=dashed, constraint=false];
+    }
+
+    subgraph cluster_stage3 {
+        label="Phase 3: Model Answers, Rubric & Export";
+        fontsize=9.5; fontname="Helvetica-Bold"; fontcolor="#1C4532"; style="filled,rounded"; fillcolor="#F0FFF4"; color="#38A169";
+        s9 [label="8. Grounded Model Answer Synthesis\\n(Parity-Checked OR Branches)", fillcolor="#FAF5FF", color="#805AD5", width=2.7];
+        s10 [label="9. Itemized Rubric Generation\\n(Marks, Expected Points, Pedagogical Reasons)", fillcolor="#FAF5FF", color="#805AD5", width=2.7];
+        s11 [label="10. Diagram Usability Checker\\n(Grounded Diagram Fallback if Missing)", fillcolor="#FEFCBF", color="#D69E2E", width=2.7];
+        s12 [label="11. Marking Scheme Sum Check\\n(Criteria Sum == Question Total Marks)", fillcolor="#E6FFFA", color="#319795", width=2.7];
+        s13 [label="12. Dual-Format Document Export\\n(DOCX & PDF with Anti-Overflow Wrapping)", fillcolor="#EBF8FF", color="#3182CE", width=2.7];
+        s9 -> s10 -> s11 -> s12 -> s13;
+    }
+
+    { rank=same; s1; s5; s9; }
+    s4 -> s5 [label="Candidate Passages", color="#2B6CB0"];
+    s8_branch -> s9 [label="PASS", color="#38A169", fontcolor="#38A169"];
 }
 `;
 
-// 5.3 Module interaction: Clean horizontal/vertical hybrid, no arrows crossing text
+// 5.3 Module interaction: Clean layered layout, straight lines, shortened text
 const DOT_FIG_5_3 = `
 digraph ModuleInteraction {
-    rankdir=LR;
-    nodesep=0.45;
-    ranksep=0.6;
+    rankdir=TB;
+    nodesep=0.35;
+    ranksep=0.45;
     fontname="Helvetica,Arial,sans-serif";
-    node [fontname="Helvetica,Arial,sans-serif", fontsize=9, shape=box, style="filled,rounded", penwidth=1.2, margin="0.12,0.08"];
-    edge [fontname="Helvetica,Arial,sans-serif", fontsize=8, color="#4A5568", penwidth=1.1, arrowsize=0.75];
+    splines=ortho;
+    node [fontname="Helvetica,Arial,sans-serif", fontsize=9, shape=box, style="filled,rounded", penwidth=1.1, margin="0.12,0.08"];
+    edge [fontname="Helvetica,Arial,sans-serif", fontsize=8, color="#4A5568", penwidth=1.1, arrowsize=0.7];
 
     subgraph cluster_presentation {
-        label="Presentation & Export";
+        label="Presentation & Export Layer";
         fontsize=10; fontname="Helvetica-Bold"; fontcolor="#1A365D"; style="filled,rounded"; fillcolor="#EBF8FF"; color="#3182CE";
-        app_ui   [label="app.py\\nStreamlit Web Dashboard\\n(UI Tabs, Review & Session)", fillcolor="#FFFFFF", color="#3182CE"];
-        export_m [label="export_utils.py\\nDOCX & PDF Exporters\\n(Anti-Overflow & Table Layout)", fillcolor="#FFFFFF", color="#3182CE"];
+        rank=same;
+        app_ui   [label="app.py\\nStreamlit Web Dashboard", fillcolor="#FFFFFF", color="#3182CE", width=2.5];
+        export_m [label="export_utils.py\\nDOCX & PDF Exporters", fillcolor="#FFFFFF", color="#3182CE", width=2.5];
+    }
+
+    subgraph cluster_pipeline {
+        label="Core Pipeline Subsystems";
+        fontsize=10; fontname="Helvetica-Bold"; fontcolor="#234E52"; style="filled,rounded"; fillcolor="#E6FFFA"; color="#319795";
+        rank=same;
+        ingest_m    [label="ingestion/\\nPDF Extract & Chunker", fillcolor="#FFFFFF", color="#38A169", width=2.0];
+        retriev_m   [label="retrieval/\\nCO Mapper & Sources", fillcolor="#FFFFFF", color="#38A169", width=2.0];
+        blueprint_m [label="blueprint.py\\nDeficit Greedy Allocator", fillcolor="#FFFFFF", color="#805AD5", width=2.0];
+        generate_m  [label="generation/\\nLLM & Scheme Generator", fillcolor="#FFFFFF", color="#805AD5", width=2.0];
     }
 
     contracts [
-        label="contracts.py\\n[Core Data Contracts & Schemas]\\n* Slot, QuestionRecord, MarkingScheme\\n* SchemeCriterion, Figure, Weights",
+        label="contracts.py (Core Shared Data Contracts)\\nSlot, QuestionRecord, MarkingScheme, SchemeCriterion, Figure, Weights",
         shape=box, style="filled,rounded", fillcolor="#FEFCBF", color="#B7791F",
-        fontsize=9.5, fontname="Helvetica-Bold", margin="0.2,0.12"
+        fontsize=9.5, fontname="Helvetica-Bold", margin="0.2,0.12", width=8.5
     ];
 
-    subgraph cluster_ingest_retrieval {
-        label="Ingestion & Retrieval Subsystem";
-        fontsize=10; fontname="Helvetica-Bold"; fontcolor="#1C4532"; style="filled,rounded"; fillcolor="#F0FFF4"; color="#38A169";
-        ingest_m  [label="ingestion/\\n(pdf_extract, chunker,\\nheading_detect, library)", fillcolor="#FFFFFF", color="#38A169"];
-        retriev_m [label="retrieval/\\n(co_mapper, sources,\\nfigure_search, llm_mapper)", fillcolor="#FFFFFF", color="#38A169"];
-    }
+    app_ui -> ingest_m [label="Upload"];
+    app_ui -> blueprint_m [label="Weights"];
+    blueprint_m -> generate_m [label="Slots"];
+    ingest_m -> retriev_m [label="Chunks"];
+    retriev_m -> generate_m [label="Passages"];
+    generate_m -> export_m [label="Questions"];
 
-    subgraph cluster_plan_gen {
-        label="Blueprint Planning & Generation";
-        fontsize=10; fontname="Helvetica-Bold"; fontcolor="#44337A"; style="filled,rounded"; fillcolor="#FAF5FF"; color="#805AD5";
-        blueprint_m [label="blueprint.py & presets/\\n(Deficit Greedy Allocation,\\nTotals, Revised Taxonomy)", fillcolor="#FFFFFF", color="#805AD5"];
-        generate_m  [label="generation/\\n(generator, prompts, ollama_client,\\nscheme_gen, diagram_fallback)", fillcolor="#FFFFFF", color="#805AD5"];
-    }
-
-    // Dependencies to central contracts
-    app_ui      -> contracts [label="Validates"];
-    export_m    -> contracts [label="Renders"];
-    ingest_m    -> contracts [label="Yields"];
-    retriev_m   -> contracts [label="Filters"];
-    blueprint_m -> contracts [label="Produces"];
-    generate_m  -> contracts [label="Builds"];
-
-    // Pipeline flow
-    app_ui -> ingest_m      [label="Upload", style=dotted];
-    app_ui -> blueprint_m   [label="Configure", style=dotted];
-    blueprint_m -> generate_m [label="Slots", style=dotted];
-    ingest_m -> retriev_m   [label="Pass Chunks", style=dotted];
-    retriev_m -> generate_m [label="Context", style=dotted];
-    generate_m -> export_m  [label="Export Data", style=dotted];
+    ingest_m -> contracts [style=dashed];
+    retriev_m -> contracts [style=dashed];
+    blueprint_m -> contracts [style=dashed];
+    generate_m -> contracts [style=dashed];
+    export_m -> contracts [style=dashed];
 }
 `;
 
-// 5.4 Data models: Two horizontal rows so the image is close to page width and readable (>= 8pt)
-const DOT_FIG_5_4 = `
-digraph DataModels {
-    rankdir=TB;
-    newrank=true;
-    nodesep=0.35;
-    ranksep=0.65;
+// 5.4a Blueprint and Planning Data Models
+const DOT_FIG_5_4A = `
+digraph BlueprintModels {
+    rankdir=LR;
+    nodesep=0.4;
+    ranksep=0.6;
     fontname="Helvetica,Arial,sans-serif";
-    node [fontname="Helvetica,Arial,sans-serif", fontsize=8.5, shape=record, style="filled", fillcolor="#FFFFFF", color="#2D3748", penwidth=1.2];
-    edge [fontname="Helvetica,Arial,sans-serif", fontsize=8.5, color="#4A5568", penwidth=1.2, arrowsize=0.75];
+    node [fontname="Helvetica,Arial,sans-serif", fontsize=9.5, shape=record, style="filled", fillcolor="#FFFFFF", color="#2D3748", penwidth=1.2];
+    edge [fontname="Helvetica,Arial,sans-serif", fontsize=9, color="#4A5568", penwidth=1.2, arrowsize=0.75];
 
-    {
-        rank=same;
-        PaperPreset [
-            label="{ PaperPreset | + name: str\\l+ units: list[UnitPlan]\\l+ has_choice: bool\\l+ attempt_marks: int\\l+ generated_marks: int\\l }",
-            fillcolor="#EBF8FF", color="#3182CE", width=2.6
-        ];
-        Weights [
-            label="{ Weights (TypedDict) | + bt: dict[str, float]\\l+ co: dict[str, float]\\l }",
-            fillcolor="#E6FFFA", color="#319795", width=2.0
-        ];
-        Slot [
-            label="{ Slot (TypedDict) | + unit: int\\l+ question_no: int\\l+ sub_index: int | str\\l+ co: str (e.g. CO1)\\l+ level: str (L1-L6)\\l+ marks: int\\l+ alternative_group: Optional[str]\\l+ kd: str (KnowledgeDimension)\\l }",
-            fillcolor="#FAF5FF", color="#805AD5", width=3.0
-        ];
-        PaperPreset -> Weights -> Slot [style=invis];
-    }
+    PaperPreset [
+        label="{ PaperPreset | + name: str\\l+ units: list[UnitPlan]\\l+ has_choice: bool\\l+ attempt_marks: int\\l+ generated_marks: int\\l }",
+        fillcolor="#EBF8FF", color="#3182CE", width=2.8
+    ];
 
-    {
-        rank=same;
-        QuestionRecord [
-            label="{ QuestionRecord (TypedDict) | + id: str (e.g. 1(a))\\l+ question: str\\l+ answer: str\\l+ answer_alternatives: list[str]\\l+ level: str (L1-L6)\\l+ co: str (CO1-CO6)\\l+ marks: int\\l+ book_id: str\\l+ chapter: str | int\\l+ valid: bool\\l+ marking_scheme: MarkingScheme\\l }",
-            fillcolor="#F0FFF4", color="#38A169", width=2.7
-        ];
-        MarkingScheme [
-            label="{ MarkingScheme (TypedDict) | + total_marks: int | float\\l+ criteria: list[SchemeCriterion]\\l+ notes: Optional[str]\\l+ is_fallback: bool\\l+ reference_figures: list[Figure]\\l+ diagram_fallback: Optional[str]\\l }",
-            fillcolor="#FEFCBF", color="#B7791F", width=2.6
-        ];
-        SchemeCriterion [
-            label="{ SchemeCriterion (TypedDict) | + no: int\\l+ criterion: str\\l+ expected: str\\l+ marks: int | float\\l+ kind: str\\l+ reason: str\\l+ partial_credit: Optional[str]\\l+ diagram_fallback: Optional[str]\\l }",
-            fillcolor="#FFF5F5", color="#E53E3E", width=2.5
-        ];
-        Figure [
-            label="{ Figure (TypedDict) | + figure_id: str\\l+ book_id: str\\l+ page: int\\l+ bbox: tuple[float, 4]\\l+ image_path: str\\l+ caption: str\\l }",
-            fillcolor="#EDF2F7", color="#4A5568", width=1.9
-        ];
-        QuestionRecord -> MarkingScheme -> SchemeCriterion -> Figure [style=invis];
-    }
+    Weights [
+        label="{ Weights (TypedDict) | + bt: dict[str, float]\\l+ co: dict[str, float]\\l }",
+        fillcolor="#E6FFFA", color="#319795", width=2.2
+    ];
+
+    Slot [
+        label="{ Slot (TypedDict) | + unit: int\\l+ question_no: int\\l+ sub_index: int | str\\l+ co: str (e.g. CO1)\\l+ level: str (L1-L6)\\l+ marks: int\\l+ alternative_group: Optional[str]\\l+ kd: str (KnowledgeDimension)\\l }",
+        fillcolor="#FAF5FF", color="#805AD5", width=3.2
+    ];
 
     PaperPreset -> Slot [label=" generates 1..* ", arrowhead=vee];
     Weights -> Slot [label=" constrains ", style=dashed, arrowhead=vee];
-    Slot -> QuestionRecord [label=" maps 1:1 ", arrowhead=vee];
+}
+`;
+
+// 5.4b Question, Rubric and Asset Contract Models
+const DOT_FIG_5_4B = `
+digraph QuestionRubricModels {
+    rankdir=LR;
+    nodesep=0.35;
+    ranksep=0.5;
+    fontname="Helvetica,Arial,sans-serif";
+    node [fontname="Helvetica,Arial,sans-serif", fontsize=9, shape=record, style="filled", fillcolor="#FFFFFF", color="#2D3748", penwidth=1.2];
+    edge [fontname="Helvetica,Arial,sans-serif", fontsize=8.5, color="#4A5568", penwidth=1.2, arrowsize=0.75];
+
+    QuestionRecord [
+        label="{ QuestionRecord (TypedDict) | + id: str (e.g. 1(a))\\l+ question: str\\l+ answer: str\\l+ answer_alternatives: list[str]\\l+ level: str (L1-L6)\\l+ co: str (CO1-CO6)\\l+ marks: int\\l+ book_id: str\\l+ chapter: str | int\\l+ valid: bool\\l+ marking_scheme: MarkingScheme\\l }",
+        fillcolor="#F0FFF4", color="#38A169", width=2.8
+    ];
+
+    MarkingScheme [
+        label="{ MarkingScheme (TypedDict) | + total_marks: int | float\\l+ criteria: list[SchemeCriterion]\\l+ notes: Optional[str]\\l+ is_fallback: bool\\l+ reference_figures: list[Figure]\\l+ diagram_fallback: Optional[str]\\l }",
+        fillcolor="#FEFCBF", color="#B7791F", width=2.6
+    ];
+
+    SchemeCriterion [
+        label="{ SchemeCriterion (TypedDict) | + no: int\\l+ criterion: str\\l+ expected: str\\l+ marks: int | float\\l+ kind: str\\l+ reason: str\\l+ partial_credit: Optional[str]\\l+ diagram_fallback: Optional[str]\\l }",
+        fillcolor="#FFF5F5", color="#E53E3E", width=2.6
+    ];
+
+    Figure [
+        label="{ Figure (TypedDict) | + figure_id: str\\l+ book_id: str\\l+ page: int\\l+ bbox: tuple[float, 4]\\l+ image_path: str\\l+ caption: str\\l }",
+        fillcolor="#EDF2F7", color="#4A5568", width=1.9
+    ];
+
     QuestionRecord -> MarkingScheme [label=" 1 : 1 ", arrowhead=diamond];
     MarkingScheme -> SchemeCriterion [label=" contains 1..* ", arrowhead=diamond];
     MarkingScheme -> Figure [label=" references 0..* ", style=dashed, arrowhead=vee];
@@ -382,7 +375,8 @@ async function renderAll() {
         { name: "fig_5_1_dfd_level1.svg", dot: DOT_FIG_5_1 },
         { name: "fig_5_2_sequence_diagram.svg", dot: DOT_FIG_5_2 },
         { name: "fig_5_3_module_interaction.svg", dot: DOT_FIG_5_3 },
-        { name: "fig_5_4_data_models.svg", dot: DOT_FIG_5_4 },
+        { name: "fig_5_4a_blueprint_models.svg", dot: DOT_FIG_5_4A },
+        { name: "fig_5_4b_record_models.svg", dot: DOT_FIG_5_4B },
     ];
 
     for (const d of diagrams) {
