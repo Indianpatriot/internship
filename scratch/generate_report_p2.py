@@ -17,7 +17,7 @@ def build_chapter_5(doc):
     doc.add_page_break()
     add_h1(doc, "Chapter 5: Detailed Design")
     
-    add_h2(doc, "System Design")
+    add_h2(doc, "5.1 System Design")
     add_body_p(doc,
         "The internal data flow and operational transformations of the Local RAG Question Paper Generator are captured by the Level 1 Data Flow Diagram (DFD) shown in Figure 5.1. The diagram details seven sequential processes and three persistent data stores that govern the pipeline.",
         space_after=8
@@ -39,20 +39,20 @@ def build_chapter_5(doc):
     add_bullet_p(doc, "Validates synthesized records against Bloom's verb rules, cosine duplicate threshold (< 0.85), deictic reference bans, and sentence grounding ratios (< 0.35 ungrounded). In case of failure, it triggers targeted LLM retries (up to MAX_SLOT_CALL_BUDGET=6) before storing valid records in Data Store D3: Validated Questions & Schemes.", bold_prefix="Process 6.0 (Multi-Tier Quality Validation & Retry): ")
     add_bullet_p(doc, "Renders validated question paper records and cumulative totals into academic DOCX and PDF documents with anti-overflow protections and center headers.", bold_prefix="Process 7.0 (Dual-Format Document Export): ")
 
-    add_h2(doc, "Detailed design")
+    add_h2(doc, "5.2 Detailed design")
     add_body_p(doc,
         "The detailed engineering design encompasses the sequence of system execution, module interactions, and underlying data contract schemas.",
         space_after=6
     )
     
-    add_h3(doc, "5.2.1 Sequence Diagram")
+    add_h3(doc, "5.2.1 End-to-End Generation and Validation Workflow")
     add_body_p(doc,
         "Figure 5.2 illustrates the end-to-end execution sequence across system components during paper generation, including retrieval, prompt construction, LLM streaming, validation, retry loops, and document compilation.",
         space_after=8
     )
     fig_52_path = os.path.join(DIAGRAMS_DIR, "fig_5_2_sequence_diagram.png")
     if os.path.exists(fig_52_path):
-        add_image_figure(doc, fig_52_path, "5.2", "End-to-End Generation and Validation Sequence Diagram", width_inches=6.3)
+        add_image_figure(doc, fig_52_path, "5.2", "End-to-End Generation and Validation Workflow", width_inches=6.1)
 
     add_h3(doc, "5.2.2 Module Interaction and Package Architecture")
     add_body_p(doc,
@@ -74,7 +74,7 @@ def build_chapter_5(doc):
 
     add_h3(doc, "5.2.4 Revised Bloom's Two-Dimensional Taxonomy Matrix")
     add_body_p(doc,
-        "The system incorporates Anderson and Krathwohl's (2001) Revised Bloom's Taxonomy, modeling both Cognitive Process Dimensions (L1-L6) and Knowledge Dimensions (Factual, Conceptual, Procedural, Metacognitive). Table 5.1 illustrates the 2D taxonomy matrix structure codified in blooms/revised_taxonomy.py.",
+        "The system incorporates Anderson and Krathwohl's [2] Revised Bloom's Taxonomy, modeling both Cognitive Process Dimensions (L1-L6) and Knowledge Dimensions (Factual, Conceptual, Procedural, Metacognitive). Table 5.1 illustrates the 2D taxonomy matrix structure codified in blooms/revised_taxonomy.py.",
         space_after=8
     )
     headers_t51 = ["Knowledge Dimension", "L1: Remember", "L2: Understand", "L3: Apply", "L4: Analyze", "L5: Evaluate", "L6: Create"]
@@ -106,7 +106,7 @@ def build_chapter_6(doc):
     doc.add_page_break()
     add_h1(doc, "Chapter 6 Implementation")
     
-    add_h2(doc, "Code Snippets / PDL")
+    add_h2(doc, "6.1 Code Snippets / PDL")
     add_body_p(doc,
         "This section presents simplified excerpts from core algorithmic implementations in the production repository, illustrating key patterns in the greedy blueprint allocator, unit source filtering, generation retry loop, marking scheme validation, diagram fallback logic, and anti-overflow document layout mechanisms. The snippets omit imports, logging, and error-handling present in the production code.",
         space_after=8
@@ -239,7 +239,7 @@ def generate_paper_by_slots(chunks, blueprint, unit_sources, outcomes, client):
     run.bold = bold'''
     add_code_block(doc, code_s6, "Snippet 6.6: Soft Breakpoint Insertion for Anti-Overflow Cell Layout (export_utils.py)")
 
-    add_h2(doc, "Implementation")
+    add_h2(doc, "6.2 Implementation")
     add_body_p(doc,
         "The project is structured across six cohesive modules, governed by central configuration parameters cataloged in Table 6.1.",
         space_after=8
@@ -277,7 +277,7 @@ def build_chapter_7(doc):
     doc.add_page_break()
     add_h1(doc, "Chapter 7: Software Testing")
     
-    add_h2(doc, "Test cases")
+    add_h2(doc, "7.1 Test cases")
     add_body_p(doc,
         "To guarantee high reliability, mathematical determinism, and pedagogical rigor, the project employs a comprehensive test suite executed through pytest. Table 7.1 details the test cases across unit, integration, validation, and layout categories, recording genuine execution outcomes.",
         space_after=8
@@ -306,9 +306,9 @@ def build_chapter_7(doc):
     ]
     add_custom_table(doc, "7.1", "Comprehensive Software Test Cases and Execution Results", headers_t71, data_t71, [0.8, 1.4, 1.5, 2.1, 0.7])
 
-    add_h2(doc, "Testing and Validations")
+    add_h2(doc, "7.2 Testing and Validations")
     add_body_p(doc,
-        "The automated test suite comprises 259 tests organized across 18 specialized test modules in tests/. Executed via pytest in the Python 3.12 virtual environment, the entire suite completes in approximately 22.55 seconds with zero failures (100% pass rate). Table 7.2 presents the module-wise distribution of passing tests.",
+        "The automated test suite comprises 259 tests organized across 32 test modules in tests/. Executed via pytest in the Python 3.12 virtual environment, the entire suite completes in approximately 22.55 seconds with zero failures (100% pass rate). Table 7.2 presents the module-wise distribution of passing tests.",
         space_after=8
     )
     headers_t72 = ["Test Module", "Test Focus Area", "Passing Tests", "Status"]
@@ -331,7 +331,7 @@ def build_chapter_7(doc):
         ["tests/test_revised_blooms.py", "2D taxonomy matrix, knowledge dimensions, KD prompts", "10", "PASSED"],
         ["tests/test_scheme.py", "Syllabus PDF parsing, topic semantic mapping, fallbacks", "9", "PASSED"],
         ["tests/test_slots.py & test_totals.py", "Slot generation, cumulative totals, choice weighting, deviations", "81", "PASSED"],
-        ["Total Passing Test Suite", "Comprehensive System Verification (Duration: ~22.55s)", "259", "100% PASS"],
+        ["Total Passing Test Suite", "Comprehensive System Verification (32 test modules, Duration: ~22.55s)", "259", "100% PASS"],
     ]
     add_custom_table(doc, "7.2", "Pytest Automated Test Suite Summary Across Functional Modules", headers_t72, data_t72, [1.8, 2.6, 1.1, 1.0])
 
@@ -343,7 +343,7 @@ def build_chapter_8(doc):
         space_after=8
     )
     add_body_p(doc,
-        "By integrating dense vector embeddings (BAAI/bge-small-en-v1.5) with local open-weights foundation models (Meta Llama 3.1 8B served via Ollama), the platform completely eliminates recurring cloud API expenses and protects sensitive institutional examination materials from third-party exposure. The deficit-based greedy allocation engine guarantees strict adherence to Bloom’s Taxonomy cognitive bands and Course Outcome weightages across 50-mark standard and 100-mark mirrored choice presets. Furthermore, the synthesis of itemized examiner marking schemes, multi-provider diagram text fallbacks, and anti-overflow document layout engines ensures that faculty members receive publication-ready assessment instruments that meet rigorous university examination standards.",
+        "By integrating dense vector embeddings (BAAI/bge-small-en-v1.5) with local open-weights foundation models (Meta Llama 3.1 8B served via Ollama), the platform avoids recurring cloud API expenses and protects sensitive institutional examination materials from third-party exposure. The deficit-based greedy allocation engine enforces target Bloom's Taxonomy cognitive bands and Course Outcome weightages across 50-mark standard and 100-mark mirrored choice presets. Furthermore, the synthesis of itemized examiner marking schemes, multi-provider diagram text fallbacks, and anti-overflow document layout engines ensures that faculty members receive publication-ready assessment instruments that meet rigorous university examination standards.",
         space_after=8
     )
     add_body_p(doc,
@@ -429,21 +429,17 @@ def build_bibliography(doc):
     add_h1(doc, "Bibliography")
     
     references = [
-        "[1] P. Lewis, E. Perez, A. Piktus, F. Petroni, V. Karpukhin, N. Goyal, H. Küttler, M. Lewis, W. Yih, T. Rocktäschel, S. Riedel, and D. Kiela, \"Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks,\" in Advances in Neural Information Processing Systems (NeurIPS), vol. 33, pp. 9459–9474, 2020.",
-        "[2] B. S. Bloom, M. D. Engelhart, E. J. Furst, W. H. Hill, and D. R. Krathwohl, Taxonomy of Educational Objectives: The Classification of Educational Goals. Handbook I: Cognitive Domain, New York: David McKay Company, 1956.",
-        "[3] L. W. Anderson and D. R. Krathwohl (Eds.), A Taxonomy for Learning, Teaching, and Assessing: A Revision of Bloom's Taxonomy of Educational Objectives, New York: Longman, 2001.",
-        "[4] S. Xiao, Z. Liu, P. Zhang, and N. Muennighoff, \"C-Pack: Packaged Resources to Advance General Chinese and English Embedding,\" arXiv preprint arXiv:2309.07597, 2023.",
-        "[5] N. Reimers and I. Gurevych, \"Sentence-BERT: Sentence Embeddings using Siamese BERT-Networks,\" in Proceedings of the 2019 Conference on Empirical Methods in Natural Language Processing (EMNLP), pp. 3982–3992, 2019.",
-        "[6] A. Vaswani, N. Shazeer, N. Parmar, J. Uszkoreit, L. Jones, A. N. Gomez, Ł. Kaiser, and I. Polosukhin, \"Attention Is All You Need,\" in Advances in Neural Information Processing Systems (NeurIPS), vol. 30, pp. 5998–6008, 2017.",
-        "[7] Meta AI, \"The Llama 3 Herd of Models,\" arXiv preprint arXiv:2407.21783, 2024.",
-        "[8] H. Touvron, L. Martin, K. Stone, P. Albert, A. Almahairi, Y. Babaei, N. Bashlykov, S. Batra, P. Bhargava, S. Bhosale et al., \"Llama 2: Open Foundation and Fine-Tuned Chat Models,\" arXiv preprint arXiv:2307.09288, 2023.",
-        "[9] S. Robertson and H. Zaragoza, \"The Probabilistic Relevance Framework: BM25 and Beyond,\" Foundations and Trends in Information Retrieval, vol. 3, no. 4, pp. 333–389, 2009.",
-        "[10] All-India Council for Technical Education (AICTE), Examination Reforms: Policy Document for Universities and Technical Institutions, New Delhi: AICTE Publications, 2018.",
-        "[11] National Board of Accreditation (NBA), Manual for Accreditation of Postgraduate Engineering and Computer Applications (MCA) Programs, New Delhi: NBA, 2021.",
-        "[12] Ollama Authors, \"Ollama: Get up and running with large language models locally,\" GitHub Repository, https://github.com/ollama/ollama, 2024.",
-        "[13] J. McKie et al., \"PyMuPDF: High-performance Python bindings for MuPDF,\" Artifex Software, https://github.com/pymupdf/PyMuPDF, 2024.",
-        "[14] ReportLab Authors, \"ReportLab PDF Generation User Guide,\" ReportLab Europe Ltd., https://www.reportlab.com/docs/reportlab-userguide.pdf, 2024.",
-        "[15] R. Mitkov, L. A. Ha, and N. Karamanis, \"A Computer-Aided Environment for Generating Multiple-Choice Tests,\" Natural Language Engineering, vol. 12, no. 2, pp. 177–194, 2006."
+        "[1] B. S. Bloom, M. D. Engelhart, E. J. Furst, W. H. Hill, and D. R. Krathwohl, Taxonomy of Educational Objectives: The Classification of Educational Goals. Handbook I: Cognitive Domain, New York: David McKay Company, 1956.",
+        "[2] L. W. Anderson and D. R. Krathwohl (Eds.), A Taxonomy for Learning, Teaching, and Assessing: A Revision of Bloom's Taxonomy of Educational Objectives, New York: Longman, 2001.",
+        "[3] P. Lewis, E. Perez, A. Piktus, F. Petroni, V. Karpukhin, N. Goyal, H. Küttler, M. Lewis, W. Yih, T. Rocktäschel, S. Riedel, and D. Kiela, \"Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks,\" in Advances in Neural Information Processing Systems (NeurIPS), vol. 33, pp. 9459–9474, 2020.",
+        "[4] R. Mitkov, L. A. Ha, and N. Karamanis, \"A Computer-Aided Environment for Generating Multiple-Choice Tests,\" Natural Language Engineering, vol. 12, no. 2, pp. 177–194, 2006.",
+        "[5] A. Vaswani, N. Shazeer, N. Parmar, J. Uszkoreit, L. Jones, A. N. Gomez, Ł. Kaiser, and I. Polosukhin, \"Attention Is All You Need,\" in Advances in Neural Information Processing Systems (NeurIPS), vol. 30, pp. 5998–6008, 2017.",
+        "[6] N. Reimers and I. Gurevych, \"Sentence-BERT: Sentence Embeddings using Siamese BERT-Networks,\" in Proceedings of the 2019 Conference on Empirical Methods in Natural Language Processing (EMNLP), pp. 3982–3992, 2019.",
+        "[7] S. Xiao, Z. Liu, P. Zhang, and N. Muennighoff, \"C-Pack: Packaged Resources to Advance General Chinese and English Embedding,\" arXiv preprint arXiv:2309.07597, 2023.",
+        "[8] Meta AI, \"The Llama 3 Herd of Models,\" arXiv preprint arXiv:2407.21783, 2024.",
+        "[9] Ollama Authors, \"Ollama: Get up and running with large language models locally,\" GitHub Repository, https://github.com/ollama/ollama, 2024.",
+        "[10] J. McKie et al., \"PyMuPDF: High-performance Python bindings for MuPDF,\" Artifex Software, https://github.com/pymupdf/PyMuPDF, 2024.",
+        "[11] ReportLab Authors, \"ReportLab PDF Generation User Guide,\" ReportLab Europe Ltd., https://www.reportlab.com/docs/reportlab-userguide.pdf, 2024."
     ]
     
     for ref in references:

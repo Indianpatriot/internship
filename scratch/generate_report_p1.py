@@ -23,25 +23,25 @@ def build_chapter_1(doc):
         space_after=8
     )
     add_body_p(doc,
-        "Traditionally, preparing academic examination papers has been a labor-intensive, manual endeavor executed by course coordinators and faculty examiners. Faculty members must sift through multiple dense textbooks, extract relevant concepts, formulate questions aligned with specific Bloom's action verbs, calibrate mark distributions, ensure curriculum coverage across five units, and manually construct exhaustive model answers with itemized marking schemes. This manual process suffers from several critical vulnerabilities: subjective cognitive bias (often resulting in an over-concentration of low-level recall questions), uneven syllabus representation, lack of standardized marking rubrics, and extensive time investment—representing a significant and recurring investment of faculty effort.",
+        "Traditionally, preparing academic examination papers has been a labor-intensive, manual endeavor executed by course coordinators and faculty examiners. Faculty members must sift through multiple dense textbooks, extract relevant concepts, formulate questions aligned with specific Bloom's action verbs, calibrate mark distributions, ensure curriculum coverage across five units, and manually construct exhaustive model answers with itemized marking schemes. This manual process suffers from several critical vulnerabilities: subjective cognitive bias (often resulting in an over-concentration of low-level recall questions), uneven syllabus representation, lack of standardized marking rubrics, and extensive time investment, representing a significant and recurring commitment of faculty effort.",
         space_after=8
     )
     add_body_p(doc,
-        "While cloud-based Large Language Models (LLMs) such as OpenAI's GPT-4 or Anthropic's Claude offer advanced text generation capabilities, their deployment in academic examination setting faces severe insurmountable barriers. First, institutional examination papers and unreleased assessment materials represent sensitive, high-stakes intellectual property; transmitting unpublished questions or proprietary textbook excerpts to commercial cloud servers introduces catastrophic data privacy and leakage risks. Second, commercial cloud APIs incur recurring financial costs through per-token pricing and monthly enterprise subscription tiers, creating financial burdens that violate institutional zero-cost mandates for state-aided educational environments. Third, external APIs suffer from latency fluctuations, internet outages, and sudden rate limits, preventing deterministic, air-gapped examination generation within secure institutional premises.",
+        "While cloud-based Large Language Models (LLMs) such as OpenAI's GPT-4 or Anthropic's Claude offer advanced text generation capabilities, their deployment in academic examination setting faces significant operational and privacy barriers. First, institutional examination papers and unreleased assessment materials represent sensitive, high-stakes intellectual property; transmitting unpublished questions or proprietary textbook excerpts to commercial cloud servers introduces serious data privacy and leakage risks. Second, commercial cloud APIs incur recurring financial costs through per-token pricing and monthly enterprise subscription tiers, creating financial burdens that violate institutional zero-cost mandates for state-aided educational environments. Third, external APIs suffer from latency fluctuations, internet outages, and sudden rate limits, preventing deterministic, air-gapped examination generation within secure institutional premises.",
         space_after=8
     )
     add_body_p(doc,
-        "To resolve these challenges, this internship project, carried out at RVCE Boston AI Research and Business Solutions (Center of Excellence in AI/ML, RV College of Engineering, Bengaluru), presents the design, implementation, and empirical validation of an air-gapped, zero-cost, local Retrieval-Augmented Generation (RAG) Question Paper Generator. Operating entirely on local workstation hardware without requiring paid APIs or internet connectivity, the system ingests one or more prescribed textbook PDFs, extracts hierarchical chapters and sections, builds a dense local vector index using sentence embeddings (BAAI/bge-small-en-v1.5), and orchestrates a local open-weights language model (Meta Llama 3.1 8B served via Ollama) to synthesize outcome-aligned question papers. The architecture features deficit-based greedy blueprint allocation, multi-textbook unit filtering, verified model answer generation with choice alternative splitting, itemized examiner marking schemes, multi-provider diagram text fallbacks, and automated dual-format export to Microsoft Word (.docx) and Adobe PDF (.pdf) documents.",
+        "To resolve these challenges, this internship project, carried out at RVCE Boston AI Research and Business Solutions (Center of Excellence in AI/ML, RV College of Engineering, Bengaluru), presents the design, implementation, and evaluation of an air-gapped, zero-cost, local Retrieval-Augmented Generation (RAG) Question Paper Generator. Operating entirely on local workstation hardware without requiring paid APIs or internet connectivity, the system ingests one or more prescribed textbook PDFs, extracts hierarchical chapters and sections, builds a dense local vector index using sentence embeddings (BAAI/bge-small-en-v1.5), and orchestrates a local open-weights language model (Meta Llama 3.1 8B served via Ollama) to synthesize outcome-aligned question papers. The architecture features deficit-based greedy blueprint allocation, multi-textbook unit filtering, verified model answer generation with choice alternative splitting, itemized examiner marking schemes, multi-provider diagram text fallbacks, and automated dual-format export to Microsoft Word (.docx) and Adobe PDF (.pdf) documents.",
         space_after=8
     )
 
     add_h2(doc, "1.2 Background")
     add_body_p(doc,
-        "The cognitive assessment of university students has evolved significantly since Benjamin Bloom introduced the Taxonomy of Educational Objectives in 1956. Bloom’s original hierarchy classified cognitive behavior into six ascending levels: Knowledge, Comprehension, Application, Analysis, Synthesis, and Evaluation. In 2001, Lorin Anderson and David Krathwohl published a comprehensive revision that transformed the static noun-based taxonomy into a dynamic two-dimensional framework comprising Cognitive Processes (Remember, Understand, Apply, Analyze, Evaluate, Create) and Knowledge Dimensions (Factual, Conceptual, Procedural, Metacognitive).",
+        "The cognitive assessment of university students has evolved significantly since Benjamin Bloom introduced the Taxonomy of Educational Objectives in 1956 [1]. Bloom’s original hierarchy classified cognitive behavior into six ascending levels: Knowledge, Comprehension, Application, Analysis, Synthesis, and Evaluation. In 2001, Lorin Anderson and David Krathwohl [2] published a comprehensive revision that transformed the static noun-based taxonomy into a dynamic two-dimensional framework comprising Cognitive Processes (Remember, Understand, Apply, Analyze, Evaluate, Create) and Knowledge Dimensions (Factual, Conceptual, Procedural, Metacognitive).",
         space_after=8
     )
     add_body_p(doc,
-        "Concurrently, institutional guidelines for this system require that every course define between 4 and 6 Course Outcomes (the range MIN_COS=4, MAX_COS=6 is an institutional configuration parameter) mapped to overarching Programme Outcomes (POs). Assessment instruments must provide verifiable evidence of outcome attainment. The emergence of Retrieval-Augmented Generation (RAG) by Lewis et al. in 2020 demonstrated that pairing parametric memory (neural language models) with non-parametric retrieval (vectorized knowledge passages) dramatically minimizes factual hallucinations while grounding generation in authentic source corpora. By executing RAG entirely on local consumer-grade computing hardware, educational institutions can enforce rigorous OBE alignment while preserving absolute content confidentiality.",
+        "Concurrently, institutional guidelines for this system require that every course define between 4 and 6 Course Outcomes (the range MIN_COS=4, MAX_COS=6 is an institutional configuration parameter) mapped to overarching Programme Outcomes (POs). Assessment instruments must provide verifiable evidence of outcome attainment. The emergence of Retrieval-Augmented Generation (RAG) by Lewis et al. [3] in 2020 demonstrated that pairing parametric memory (neural language models) with non-parametric retrieval (vectorized knowledge passages) dramatically minimizes factual hallucinations while grounding generation in authentic source corpora. By executing RAG entirely on local consumer-grade computing hardware, educational institutions can enforce rigorous OBE alignment while preserving absolute content confidentiality.",
         space_after=8
     )
 
@@ -65,7 +65,7 @@ def build_chapter_1(doc):
     add_bullet_p(doc, "To deploy a local LLM inference harness leveraging Ollama with Meta Llama 3.1 8B, incorporating strict concurrency clamping (1 worker on 4GB VRAM) and streaming inactivity timeouts.", bold_prefix="Objective 4 (Local Generation): ")
     add_bullet_p(doc, "To generate examiner marking schemes that itemize criteria points summing exactly to total question marks, backed by a multi-provider grounded text fallback for diagram questions.", bold_prefix="Objective 5 (Rubrics & Fallback): ")
     add_bullet_p(doc, "To construct an interactive Streamlit web dashboard enabling faculty to upload syllabi, inspect unit-to-book mappings, customize weightages, and download formatted papers.", bold_prefix="Objective 6 (User Experience): ")
-    add_bullet_p(doc, "To establish an automated test suite guaranteeing 100% offline verification across blueprint balancing, generation retries, diagram fallback resilience, and bounding-box margin containment.", bold_prefix="Objective 7 (Verification & Testing): ")
+    add_bullet_p(doc, "To establish an automated test suite that runs offline, verifying blueprint balancing, generation retries, diagram fallback resilience, and bounding-box margin containment.", bold_prefix="Objective 7 (Verification & Testing): ")
 
     add_h2(doc, "1.5 Scope")
     add_body_p(doc,
@@ -76,21 +76,21 @@ def build_chapter_1(doc):
 def build_chapter_2(doc):
     add_h1(doc, "Chapter 2: Literature Review")
     
-    add_h2(doc, "Literature Survey")
+    add_h2(doc, "2.1 Literature Survey")
     add_body_p(doc,
-        "The automated generation of academic assessment items has been a subject of extensive inquiry across computer science and pedagogical research. Traditional automated question generation (AQG) systems relied predominantly on rule-based syntactic transformations and template filling. Mitkov et al. [15] demonstrated semantic-relation approaches to extract multiple-choice question stems from electronic textbooks, but noted severe limitations in syntactic flexibility and higher-order reasoning. With the advent of deep learning, sequence-to-sequence neural architectures and transformer-based pretrained models [6] revolutionized natural language generation.",
+        "The automated generation of academic assessment items has been a subject of extensive inquiry across computer science and pedagogical research. Traditional automated question generation (AQG) systems relied predominantly on rule-based syntactic transformations and template filling. Mitkov et al. [4] demonstrated semantic-relation approaches to extract multiple-choice question stems from electronic textbooks, but noted severe limitations in syntactic flexibility and higher-order reasoning. With the advent of deep learning, sequence-to-sequence neural architectures and transformer-based pretrained models [5] revolutionized natural language generation.",
         space_after=8
     )
     add_body_p(doc,
-        "In 2020, Lewis et al. [1] introduced Retrieval-Augmented Generation (RAG), combining a pretrained dense retriever with a sequence-to-sequence generator. RAG allows language models to dynamically query non-parametric knowledge repositories (such as vectorized document collections), achieving state-of-the-art performance on knowledge-intensive benchmarks while mitigating catastrophic hallucinations. Reimers and Gurevych [5] introduced Sentence-BERT (SBERT), demonstrating that Siamese and triplet network structures drastically accelerate semantic similarity comparisons by deriving semantically meaningful sentence embeddings in low-dimensional vector space. Xiao et al. [4] advanced dense representation learning with the BAAI General Embedding (BGE) family, showing that BAAI/bge-small-en-v1.5 achieves exceptional retrieval accuracy and ranking performance across diverse English academic corpora while maintaining a compact parameter footprint (33M parameters) suitable for local CPU and consumer GPU inference.",
+        "In 2020, Lewis et al. [3] introduced Retrieval-Augmented Generation (RAG), combining a pretrained dense retriever with a sequence-to-sequence generator. RAG allows language models to dynamically query non-parametric knowledge repositories (such as vectorized document collections), achieving state-of-the-art performance on knowledge-intensive benchmarks while mitigating catastrophic hallucinations. Reimers and Gurevych [6] introduced Sentence-BERT (SBERT), demonstrating that Siamese and triplet network structures drastically accelerate semantic similarity comparisons by deriving semantically meaningful sentence embeddings in low-dimensional vector space. Xiao et al. [7] advanced dense representation learning with the BAAI General Embedding (BGE) family, showing that BAAI/bge-small-en-v1.5 achieves exceptional retrieval accuracy and ranking performance across diverse English academic corpora while maintaining a compact parameter footprint (33M parameters) suitable for local CPU and consumer GPU inference.",
         space_after=8
     )
     add_body_p(doc,
-        "The release of Meta AI’s open-weights foundation models, culminating in Llama 3 and Llama 3.1 [7], demonstrated that highly quantized 8-billion parameter models (such as llama3.1:8b quantized to 4-bit GGUF) match or exceed previous generation 70B parameter models in instruction following, factual reasoning, and contextual synthesis. The Ollama project [12] provided a high-performance local serving runtime utilizing llama.cpp, enabling local HTTP inference with unified KV-cache management, Flash Attention, and memory quantization. Simultaneously, accreditation and educational frameworks [3, 10] formalized the requirement that university examinations must align with revised Bloom’s Taxonomy levels [3], establishing clear cognitive thresholds across engineering curricula.",
+        "The release of Meta AI’s open-weights foundation models, culminating in Llama 3 and Llama 3.1 [8], demonstrated that highly quantized 8-billion parameter models (such as llama3.1:8b quantized to 4-bit GGUF) match or exceed previous generation 70B parameter models in instruction following, factual reasoning, and contextual synthesis. The Ollama project [9] provided a high-performance local serving runtime utilizing llama.cpp, enabling local HTTP inference with unified KV-cache management, Flash Attention, and memory quantization. Simultaneously, educational assessment frameworks formalized the requirement that university examinations must align with revised Bloom's Taxonomy levels [1, 2], establishing clear cognitive thresholds across engineering curricula.",
         space_after=8
     )
 
-    add_h2(doc, "Existing and Proposed System")
+    add_h2(doc, "2.2 Existing and Proposed System")
     add_body_p(doc,
         "A rigorous comparative analysis between traditional manual question setting, commercial cloud-based AI wrappers, legacy rule-based tools, and the proposed Local RAG system highlights the distinctive operational and architectural advantages of the implemented approach, as detailed in Table 2.1.",
         space_after=8
@@ -99,7 +99,7 @@ def build_chapter_2(doc):
     headers_t21 = ["System Dimension", "Manual Setting", "Commercial Cloud AI", "Legacy Template Systems", "Proposed Local RAG System"]
     data_t21 = [
         ["Financial Cost", "Zero software cost (High faculty labor cost)", "Recurring cost (per-token pricing varies by provider and model tier)", "Zero software cost (High template setup cost)", "Zero Cost (Free open-source tools & compute)"],
-        ["Data Privacy", "Complete privacy (Confidential inside dept.)", "Severe risk (Data sent to commercial servers)", "Complete privacy (Local machine execution)", "Guaranteed Privacy (100% offline, air-gapped)"],
+        ["Data Privacy", "Complete privacy (Confidential inside dept.)", "Severe risk (Data sent to commercial servers)", "Complete privacy (Local machine execution)", "Local by default (no external calls with the default Ollama provider)"],
         ["Hardware Needs", "Standard office desktop", "Any web browser (Cloud execution)", "Standard office desktop", "Consumer Laptop / GPU (4GB VRAM or multi-core CPU)"],
         ["Cognitive Control", "Subjective; heavily biased toward L1-L2", "Prompt-dependent; erratic verb calibration", "Rigid; restricted to fill-in-the-blank / MCQs", "Strict Bloom's verb enforcement (L1 to L6)"],
         ["Syllabus Grounding", "Manual page searching across books", "Prone to external hallucinations / drift", "Brittle exact keyword matches", "Dense semantic RAG grounded in textbook chunks"],
@@ -110,9 +110,9 @@ def build_chapter_2(doc):
     ]
     add_custom_table(doc, "2.1", "Comparison of Existing Question Paper Generation Systems vs. Proposed System", headers_t21, data_t21, [1.3, 1.3, 1.3, 1.3, 1.3])
 
-    add_h2(doc, "Tools and Technologies used")
+    add_h2(doc, "2.3 Tools and Technologies used")
     add_body_p(doc,
-        "The technical stack chosen for the project consists entirely of enterprise-grade, permissive open-source libraries and frameworks, summarized in Table 2.2.",
+        "The technical stack chosen for the project consists entirely of enterprise-grade, permissive open-source libraries and frameworks [6, 7, 8, 9, 10, 11], summarized in Table 2.2.",
         space_after=8
     )
     headers_t22 = ["Technology / Tool", "Version", "Role / Subsystem", "Technical Justification & Purpose"]
@@ -130,7 +130,7 @@ def build_chapter_2(doc):
     ]
     add_custom_table(doc, "2.2", "Tools and Technologies Used in the Implementation", headers_t22, data_t22, [1.4, 0.8, 1.5, 2.8])
 
-    add_h2(doc, "Hardware and Software Requirements")
+    add_h2(doc, "2.4 Hardware and Software Requirements")
     add_body_p(doc,
         "The system has been engineered to operate efficiently across both standard faculty laptops and high-performance laboratory workstations. Table 2.3 and Table 2.4 detail the physical hardware specifications and operating environment requirements.",
         space_after=8
@@ -159,19 +159,19 @@ def build_chapter_3(doc):
     doc.add_page_break()
     add_h1(doc, "Chapter 3: Software Requirement Specifications")
     
-    add_h2(doc, "Introduction")
+    add_h2(doc, "3.1 Introduction")
     add_body_p(doc,
         "The Software Requirement Specification (SRS) establishes the complete functional and non-functional requirements governing the Local RAG Question Paper Generator. This document delineates product features, external interfaces, performance thresholds, operational design constraints, and pedagogical standards, serving as the definitive baseline for system design, implementation, and quality verification.",
         space_after=8
     )
 
-    add_h2(doc, "General Description")
+    add_h2(doc, "3.2 General Description")
     add_body_p(doc,
         "The system is a self-contained, offline desktop-and-web software solution engineered for faculty members, course coordinators, and academic examination boards. It interfaces with locally stored course syllabi and digital textbook PDF files. The operational lifecycle proceeds across five staged phases: (1) Ingestion and structural preprocessing of textbook PDFs; (2) Semantic topic-to-chapter mapping and vector embedding; (3) Deficit-based blueprint generation; (4) Local LLM question, model answer, and marking scheme synthesis; and (5) Document validation and multi-format publication.",
         space_after=8
     )
 
-    add_h2(doc, "Functional Requirement")
+    add_h2(doc, "3.3 Functional Requirement")
     add_body_p(doc,
         "The functional capabilities of the software are cataloged in Table 3.1, detailing system inputs, internal processing algorithms, and verified outputs.",
         space_after=8
@@ -195,14 +195,14 @@ def build_chapter_3(doc):
     ]
     add_custom_table(doc, "3.1", "Functional Requirements Specification", headers_t31, data_t31, [0.8, 1.4, 2.6, 1.7])
 
-    add_h2(doc, "External Interfaces Requirements")
+    add_h2(doc, "3.4 External Interfaces Requirements")
     add_body_p(doc, "The system interfaces with multiple external entities, categorized as follows:", space_after=6)
     add_bullet_p(doc, "A multi-tab Streamlit dashboard providing intuitive file drag-and-drop, interactive chapter selection dropdowns, dynamic outcome weightage sliders, and inline question/scheme review editors.", bold_prefix="User Interface (UI): ")
     add_bullet_p(doc, "Local CPU multi-threading and optional NVIDIA CUDA GPU acceleration interfacing directly with Ollama's GGUF runtime.", bold_prefix="Hardware Interface: ")
     add_bullet_p(doc, "Local loopback REST API communicating with Ollama on http://localhost:11434, and direct OS file system I/O managing disk caches under .cache/ingestion and .cache/generation.", bold_prefix="Software Interface: ")
     add_bullet_p(doc, "Default operation uses strict local loopback IPC (127.0.0.1) with no external internet communication. Optional diagram fallback providers (openai, gemini) exist but are disabled by default and require explicit API key configuration.", bold_prefix="Communication Interface: ")
 
-    add_h2(doc, "Non Functional Requirements")
+    add_h2(doc, "3.5 Non Functional Requirements")
     add_body_p(doc,
         "System quality attributes, performance constraints, and reliability metrics are codified in Table 3.2.",
         space_after=8
@@ -219,7 +219,7 @@ def build_chapter_3(doc):
     ]
     add_custom_table(doc, "3.2", "Non-Functional Requirements Specification", headers_t32, data_t32, [0.8, 1.4, 2.6, 1.7])
 
-    add_h2(doc, "Design Constraints")
+    add_h2(doc, "3.6 Design Constraints")
     add_body_p(doc,
         "The project architecture adheres to the following explicit design constraints:",
         space_after=6
@@ -229,7 +229,7 @@ def build_chapter_3(doc):
     add_bullet_p(doc, "In accordance with institutional guidelines, examination papers must define at least 4 and at most 6 Course Outcomes (MIN_COS=4, MAX_COS=6).", bold_prefix="3. Outcome Cardinality: ")
     add_bullet_p(doc, "Total marks for each unit must be identical across internal choice alternatives (OR branches), ensuring parity in difficulty.", bold_prefix="4. Mirror Property: ")
 
-    add_h2(doc, "Other Requirements (If applicable)")
+    add_h2(doc, "3.7 Other Requirements (If applicable)")
     add_body_p(doc,
         "Table 3.3 catalogs the cognitive levels of Bloom’s Revised Taxonomy, their associated cognitive bands, default weight distributions, and exemplar action verbs codified in blooms/verb_bank.py.",
         space_after=8
@@ -249,7 +249,7 @@ def build_chapter_4(doc):
     doc.add_page_break()
     add_h1(doc, "Chapter 4: System Design")
     
-    add_h2(doc, "System Perspective /Architectural Design")
+    add_h2(doc, "4.1 System Perspective / Architectural Design")
     add_body_p(doc,
         "The system follows a modular, five-tier layered architecture designed for maximum decoupling, robust testability, and deterministic offline execution. Each layer communicates through strongly typed data contracts defined in contracts.py. Figure 4.1 illustrates the high-level architecture of the system.",
         space_after=8
@@ -267,9 +267,9 @@ def build_chapter_4(doc):
     add_bullet_p(doc, "Contains the blueprint engine (build_blueprint), paper preset structures (50-mark standard, 100-mark choice), deficit-based greedy allocator, and cumulative totals calculator. It coordinates multi-unit constraints and guarantees Bloom's and CO weight fulfillment.", bold_prefix="2. Application Orchestration Layer: ")
     add_bullet_p(doc, "Implements PyMuPDF-based text and font parsing, TOC-first heading detection, section-wise sliding window chunking, multimodal figure extraction, and dense sentence embedding via BAAI/bge-small-en-v1.5 to score chunks semantically against Course Outcomes.", bold_prefix="3. Ingestion & Retrieval Subsystem: ")
     add_bullet_p(doc, "Drives the generation of questions, model answers, itemized marking schemes, and diagram text fallbacks using the local Ollama LLM runtime (Meta Llama 3.1 8B) or the deterministic MockClient. It enforces multi-tier quality checks including Bloom's verb verification, cosine similarity duplicate detection (< 0.85), and answer sentence grounding verification.", bold_prefix="4. Generation & Pedagogical Validation Core: ")
-    add_bullet_p(doc, "Manages disk caches (.cache/ingestion and .cache/generation), figure assets, and high-fidelity document generation using python-docx (Word) and ReportLab (PDF), incorporating anti-overflow word wrapping, soft breakpoints, and mandatory institutional headers.", bold_prefix="5. Persistence & Document Export Engine: ")
+    add_bullet_p(doc, "Manages disk caches (.cache/ingestion and .cache/generation), figure assets, and high-fidelity document generation using PyMuPDF [10] for ingestion, python-docx for Word, and ReportLab [11] for PDF, incorporating anti-overflow word wrapping, soft breakpoints, and mandatory institutional headers.", bold_prefix="5. Persistence & Document Export Engine: ")
 
-    add_h2(doc, "Context Diagram")
+    add_h2(doc, "4.2 Context Diagram")
     add_body_p(doc,
         "The context diagram (Data Flow Diagram Level 0) models the boundary of the Local RAG Question Paper Generator and its interactions with external human and computational entities. As illustrated in Figure 4.2, the system acts as an isolated operational boundary within the faculty workstation.",
         space_after=8

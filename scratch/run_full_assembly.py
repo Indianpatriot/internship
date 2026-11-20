@@ -2,14 +2,13 @@
 import os
 import sys
 sys.path.insert(0, ".")
-import re
+import copy
 import fitz  # PyMuPDF
 import docx
 from docx.shared import Inches, Pt, RGBColor
 from docx.enum.text import WD_ALIGN_PARAGRAPH
-from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.oxml import OxmlElement, parse_xml
-from docx.oxml.ns import qn, nsdecls
+from docx.oxml.ns import qn
 
 from scratch.generate_report_p1 import build_chapter_1, build_chapter_2, build_chapter_3, build_chapter_4
 from scratch.generate_report_p2 import build_chapter_5, build_chapter_6, build_chapter_7, build_chapter_8, build_chapter_9_appendix, build_bibliography
@@ -20,36 +19,72 @@ FINAL_DOCX = "MCA462N_Internship_Report_Final.docx"
 FINAL_PDF = "MCA462N_Internship_Report_Final.pdf"
 
 FIGURES_META = [
-    ("Figure 4.1", "High-Level System Architecture of Local RAG Question Paper Generator"),
-    ("Figure 4.2", "Context Diagram (DFD Level 0) of the Exam Generation Platform"),
-    ("Figure 5.1", "Level 1 Data Flow Diagram (DFD) of Ingestion, Retrieval, Generation, and Export"),
-    ("Figure 5.2", "End-to-End Generation and Validation Sequence Diagram"),
-    ("Figure 5.3", "Module Interaction and Package Architecture Diagram"),
-    ("Figure 5.4", "Core Data Models, Schemas & Entity Relationships"),
-    ("Figure 6.1", "Streamlit Web UI - Textbook Ingestion and Syllabus Upload Interface [Screenshot]"),
-    ("Figure 6.2", "Streamlit Web UI - Unit-to-Source Mapping and Topic Alignment Interface [Screenshot]"),
-    ("Figure 6.3", "Streamlit Web UI - Blueprint Configuration, Bloom's Bands, and Course Outcome Weights [Screenshot]"),
-    ("Figure 6.4", "Streamlit Web UI - Generated Question Paper, Verified Model Answers, and Itemized Marking Scheme Review [Screenshot]"),
-    ("Figure 6.5", "Local Ollama Server Execution Terminal Showing Llama 3.1 8B Model Serving and Concurrency Clamping [Screenshot]"),
-    ("Figure 6.6", "Exported Faculty Question Paper Document in Microsoft Word (.docx) and Adobe PDF Formats [Screenshot]"),
+    ("Figure 4.1", "4.1", "High-Level System Architecture of Local RAG Question Paper Generator"),
+    ("Figure 4.2", "4.2", "Context Diagram (DFD Level 0) of the Exam Generation Platform"),
+    ("Figure 5.1", "5.1", "Level 1 Data Flow Diagram (DFD) of Ingestion, Retrieval, Generation, and Export"),
+    ("Figure 5.2", "5.2", "End-to-End Generation and Validation Workflow"),
+    ("Figure 5.3", "5.3", "Module Interaction and Package Architecture Diagram"),
+    ("Figure 5.4", "5.4", "Core Data Models, Schemas & Entity Relationships"),
+    ("Figure 6.1", "6.1", "Streamlit Web UI - Textbook Ingestion and Syllabus Upload Interface [Screenshot]"),
+    ("Figure 6.2", "6.2", "Streamlit Web UI - Unit-to-Source Mapping and Topic Alignment Interface [Screenshot]"),
+    ("Figure 6.3", "6.3", "Streamlit Web UI - Blueprint Configuration, Bloom's Bands, and Course Outcome Weights [Screenshot]"),
+    ("Figure 6.4", "6.4", "Streamlit Web UI - Generated Question Paper, Verified Model Answers, and Itemized Marking Scheme Review [Screenshot]"),
+    ("Figure 6.5", "6.5", "Local Ollama Server Execution Terminal Showing Llama 3.1 8B Model Serving and Concurrency Clamping [Screenshot]"),
+    ("Figure 6.6", "6.6", "Exported Faculty Question Paper Document in Microsoft Word (.docx) and Adobe PDF Formats [Screenshot]"),
 ]
 
 TABLES_META = [
-    ("Table 2.1", "Comparison of Existing Question Paper Generation Systems vs. Proposed System"),
-    ("Table 2.2", "Tools and Technologies Used in the Implementation"),
-    ("Table 2.3", "Minimum and Recommended Hardware Requirements"),
-    ("Table 2.4", "Software Environment and Dependency Specifications"),
-    ("Table 3.1", "Functional Requirements Specification"),
-    ("Table 3.2", "Non-Functional Requirements Specification"),
-    ("Table 3.3", "Bloom's Taxonomy Cognitive Levels and Action Verb Distribution"),
-    ("Table 5.1", "Revised Bloom's Two-Dimensional Taxonomy Matrix Structure"),
-    ("Table 5.2", "Core Data Contract Fields and Schemas"),
-    ("Table 6.1", "Key Configuration Parameters and Environment Variables"),
-    ("Table 7.1", "Comprehensive Software Test Cases and Execution Results"),
-    ("Table 7.2", "Pytest Automated Test Suite Summary Across Functional Modules"),
+    ("Table 2.1", "2.1", "Comparison of Existing Question Paper Generation Systems vs. Proposed System"),
+    ("Table 2.2", "2.2", "Tools and Technologies Used in the Implementation"),
+    ("Table 2.3", "2.3", "Minimum and Recommended Hardware Requirements"),
+    ("Table 2.4", "2.4", "Software Environment and Dependency Specifications"),
+    ("Table 3.1", "3.1", "Functional Requirements Specification"),
+    ("Table 3.2", "3.2", "Non-Functional Requirements Specification"),
+    ("Table 3.3", "3.3", "Bloom's Taxonomy Cognitive Levels and Action Verb Distribution"),
+    ("Table 5.1", "5.1", "Revised Bloom's Two-Dimensional Taxonomy Matrix Structure"),
+    ("Table 5.2", "5.2", "Core Data Contract Fields and Schemas"),
+    ("Table 6.1", "6.1", "Key Configuration Parameters and Environment Variables"),
+    ("Table 7.1", "7.1", "Comprehensive Software Test Cases and Execution Results"),
+    ("Table 7.2", "7.2", "Pytest Automated Test Suite Summary Across Functional Modules"),
 ]
 
-TOC_KEYS = [
+# (template_match_prefix, label_to_write_in_toc, body_search_key)
+# Note: For List Paragraph entries, the style already applies automatic numbering (e.g. 2.1), so label is the base name.
+TOC_ITEMS = [
+    ("Chapter 1: Introduction", "Chapter 1: Introduction", "Chapter 1: Introduction"),
+    ("1.1 Project Description", "1.1 Project Description", "1.1 Project Description"),
+    ("Chapter 2: Literature Review", "Chapter 2: Literature Review", "Chapter 2: Literature Review"),
+    ("Literature Survey", "Literature Survey", "2.1 Literature Survey"),
+    ("Existing and Proposed System", "Existing and Proposed System", "2.2 Existing and Proposed System"),
+    ("Tools and Technologies used", "Tools and Technologies used", "2.3 Tools and Technologies used"),
+    ("Hardware and Software Requirements", "Hardware and Software Requirements", "2.4 Hardware and Software Requirements"),
+    ("Chapter 3: Software Requirement Specifications", "Chapter 3: Software Requirement Specifications", "Chapter 3: Software Requirement Specifications"),
+    ("Introduction", "Introduction", "3.1 Introduction"),
+    ("General Description", "General Description", "3.2 General Description"),
+    ("Functional Requirement", "Functional Requirement", "3.3 Functional Requirement"),
+    ("External Interfaces Requirements", "External Interfaces Requirements", "3.4 External Interfaces Requirements"),
+    ("Non Functional Requirements", "Non Functional Requirements", "3.5 Non Functional Requirements"),
+    ("Design Constraints", "Design Constraints", "3.6 Design Constraints"),
+    ("Other Requirements (If applicable)", "Other Requirements (If applicable)", "3.7 Other Requirements (If applicable)"),
+    ("Chapter 4: System Design", "Chapter 4: System Design", "Chapter 4: System Design"),
+    ("System Perspective /Architectural Design", "System Perspective /Architectural Design", "4.1 System Perspective"),
+    ("Context Diagram", "Context Diagram", "4.2 Context Diagram"),
+    ("Chapter 5: Detailed Design", "Chapter 5: Detailed Design", "Chapter 5: Detailed Design"),
+    ("System Design", "System Design", "5.1 System Design"),
+    ("Detailed design", "Detailed design", "5.2 Detailed design"),
+    ("Chapter 6 Implementation", "Chapter 6 Implementation", "Chapter 6 Implementation"),
+    ("Code Snippets / PDL", "Code Snippets / PDL", "6.1 Code Snippets / PDL"),
+    ("Implementation", "Implementation", "6.2 Implementation"),
+    ("Chapter 7: Software Testing", "Chapter 7: Software Testing", "Chapter 7: Software Testing"),
+    ("Test cases", "Test cases", "7.1 Test cases"),
+    ("Testing and Validations", "Testing and Validations", "7.2 Testing and Validations"),
+    ("Chapter 8: Conclusion", "Chapter 8: Conclusion", "Chapter 8: Conclusion"),
+    ("Chapter 9: Future Enhancements", "Chapter 9: Future Enhancements", "Chapter 9: Future Enhancements"),
+    ("Bibliography", "Bibliography", "Bibliography"),
+]
+
+# Chronological order of headings for scanning
+ALL_HEADINGS_CHRONOLOGICAL = [
     ("Chapter 1: Introduction", "Chapter 1: Introduction"),
     ("1.1 Project Description", "1.1 Project Description"),
     ("1.2 Background", "1.2 Background"),
@@ -57,36 +92,51 @@ TOC_KEYS = [
     ("1.4 Objectives", "1.4 Objectives"),
     ("1.5 Scope", "1.5 Scope"),
     ("Chapter 2: Literature Review", "Chapter 2: Literature Review"),
-    ("Literature Survey", "Literature Survey"),
-    ("Existing and Proposed System", "Existing and Proposed System"),
-    ("Tools and Technologies used", "Tools and Technologies used"),
-    ("Hardware and Software Requirements", "Hardware and Software Requirements"),
+    ("Literature Survey", "2.1 Literature Survey"),
+    ("Existing and Proposed System", "2.2 Existing and Proposed System"),
+    ("Tools and Technologies used", "2.3 Tools and Technologies used"),
+    ("Hardware and Software Requirements", "2.4 Hardware and Software Requirements"),
     ("Chapter 3: Software Requirement Specifications", "Chapter 3: Software Requirement Specifications"),
-    ("Introduction", "Introduction"),
-    ("General Description", "General Description"),
-    ("Functional Requirement", "Functional Requirement"),
-    ("External Interfaces Requirements", "External Interfaces Requirements"),
-    ("Non Functional Requirements", "Non Functional Requirements"),
-    ("Design Constraints", "Design Constraints"),
-    ("Other Requirements (If applicable)", "Other Requirements (If applicable)"),
+    ("Introduction", "3.1 Introduction"),
+    ("General Description", "3.2 General Description"),
+    ("Functional Requirement", "3.3 Functional Requirement"),
+    ("External Interfaces Requirements", "3.4 External Interfaces Requirements"),
+    ("Non Functional Requirements", "3.5 Non Functional Requirements"),
+    ("Design Constraints", "3.6 Design Constraints"),
+    ("Other Requirements (If applicable)", "3.7 Other Requirements (If applicable)"),
     ("Chapter 4: System Design", "Chapter 4: System Design"),
-    ("System Perspective /Architectural Design", "System Perspective /Architectural Design"),
-    ("Context Diagram", "Context Diagram"),
+    ("System Perspective /Architectural Design", "4.1 System Perspective"),
+    ("Context Diagram", "4.2 Context Diagram"),
     ("Chapter 5: Detailed Design", "Chapter 5: Detailed Design"),
-    ("System Design", "System Design"),
-    ("Detailed design", "Detailed design"),
+    ("System Design", "5.1 System Design"),
+    ("Detailed design", "5.2 Detailed design"),
     ("Chapter 6 Implementation", "Chapter 6 Implementation"),
-    ("Code Snippets / PDL", "Code Snippets / PDL"),
-    ("Implementation", "Implementation"),
-    ("6.3 System Screenshots", "6.3 System Screenshots & Interface Placeholders"),
+    ("Code Snippets / PDL", "6.1 Code Snippets / PDL"),
+    ("Implementation", "6.2 Implementation"),
+    ("6.3 System Screenshots & Interface Placeholders", "6.3 System Screenshots"),
     ("Chapter 7: Software Testing", "Chapter 7: Software Testing"),
-    ("Test cases", "Test cases"),
-    ("Testing and Validations", "Testing and Validations"),
+    ("Test cases", "7.1 Test cases"),
+    ("Testing and Validations", "7.2 Testing and Validations"),
     ("Chapter 8: Conclusion", "Chapter 8: Conclusion"),
     ("Chapter 9: Future Enhancements", "Chapter 9: Future Enhancements"),
     ("Appendix", "Appendix"),
     ("Bibliography", "Bibliography"),
 ]
+
+
+def make_entry_from_1_1(p_1_1_elem, label, pg_num, is_bold=False):
+    """Copy the paragraph XML of the working 1.1 entry exactly, updating label and page number."""
+    new_p = copy.deepcopy(p_1_1_elem)
+    runs = new_p.findall(qn("w:r"))
+    r_label = runs[1]
+    r_pg = runs[2]
+    r_label.find(qn("w:t")).text = label
+    r_pg.find(qn("w:t")).text = str(pg_num)
+    if is_bold:
+        r_label.find(qn("w:rPr")).append(parse_xml(r'<w:b xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>'))
+        r_pg.find(qn("w:rPr")).append(parse_xml(r'<w:b xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>'))
+    return new_p
+
 
 def build_docx(toc_pages=None, lof_pages=None, lot_pages=None):
     doc = docx.Document(INPUT_DOCX)
@@ -102,111 +152,71 @@ def build_docx(toc_pages=None, lof_pages=None, lot_pages=None):
         if not p.text.strip() and not p._p.xpath("./w:pPr/w:sectPr"):
             p._element.getparent().remove(p._element)
 
-    # 3. Update Table of Contents (P190-P219) + insert new sub-entries
-    def _make_toc_para(p_obj, label, pg_num):
-        """Rewrite existing paragraph as a dot-leader TOC entry."""
-        pPr = p_obj._p.get_or_add_pPr()
-        tabs = parse_xml(
-            r"""<w:tabs xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-                <w:tab w:val="right" w:leader="dot" w:pos="9600"/>
-            </w:tabs>"""
-        )
-        pPr.append(tabs)
-        p_obj.text = ""
-        is_bold = "Chapter" in label or label in ("Bibliography", "Appendix")
-        r1 = p_obj.add_run(label)
-        r1.font.name = "Times New Roman"
-        r1.font.size = Pt(10)
-        r1.bold = is_bold
-        r2 = p_obj.add_run(f"\t{pg_num}")
-        r2.font.name = "Times New Roman"
-        r2.font.size = Pt(10)
-        r2.bold = is_bold
-
-    def _insert_toc_entry_after(ref_p, label, pg_num, style="List Paragraph"):
-        """Insert a new TOC paragraph immediately after ref_p._p using python-docx OxmlElement."""
-        is_bold = "Chapter" in label or label in ("Bibliography", "Appendix")
-        style_id = style.replace(" ", "_")
-        # Build paragraph element piece by piece (avoids XML special-char issues)
-        p_e = OxmlElement("w:p")
-        pPr = OxmlElement("w:pPr")
-        pStyle = OxmlElement("w:pStyle")
-        pStyle.set(qn("w:val"), style_id)
-        pPr.append(pStyle)
-        tabs_elem = parse_xml(
-            r"""<w:tabs xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-                <w:tab w:val="right" w:leader="dot" w:pos="9600"/>
-            </w:tabs>"""
-        )
-        pPr.append(tabs_elem)
-        p_e.append(pPr)
-        # Run 1: label text
-        r1 = OxmlElement("w:r")
-        rPr1 = OxmlElement("w:rPr")
-        if is_bold:
-            rPr1.append(OxmlElement("w:b"))
-        rf1 = OxmlElement("w:rFonts")
-        rf1.set(qn("w:ascii"), "Times New Roman")
-        rf1.set(qn("w:hAnsi"), "Times New Roman")
-        rPr1.append(rf1)
-        sz1 = OxmlElement("w:sz"); sz1.set(qn("w:val"), "20"); rPr1.append(sz1)
-        r1.append(rPr1)
-        t1 = OxmlElement("w:t"); t1.text = label
-        r1.append(t1)
-        p_e.append(r1)
-        # Run 2: tab + page number
-        r2 = OxmlElement("w:r")
-        rPr2 = OxmlElement("w:rPr")
-        if is_bold:
-            rPr2.append(OxmlElement("w:b"))
-        rf2 = OxmlElement("w:rFonts")
-        rf2.set(qn("w:ascii"), "Times New Roman")
-        rf2.set(qn("w:hAnsi"), "Times New Roman")
-        rPr2.append(rf2)
-        sz2 = OxmlElement("w:sz"); sz2.set(qn("w:val"), "20"); rPr2.append(sz2)
-        r2.append(rPr2)
-        tab_e = OxmlElement("w:tab")
-        r2.append(tab_e)
-        t2 = OxmlElement("w:t"); t2.text = str(pg_num)
-        r2.append(t2)
-        p_e.append(r2)
-        ref_p._p.addnext(p_e)
-
+    # 3. Update Table of Contents (P190 to P219)
     if toc_pages:
-        updated = set()
+        p_1_1_elem = None
         para_by_label = {}
+        updated_labels = set()
+
         for p in doc.paragraphs:
             txt = p.text.strip()
-            for key, label in TOC_KEYS:
-                if txt.startswith(label) and label not in updated:
-                    _make_toc_para(p, label, toc_pages.get(label, 1))
-                    updated.add(label)
+            for tmpl_prefix, label, body_key in TOC_ITEMS:
+                if txt.startswith(tmpl_prefix) and label not in updated_labels:
+                    pg_num = toc_pages.get(label, 1)
+                    pPr = p._p.get_or_add_pPr()
+                    tabs = parse_xml(
+                        r"""<w:tabs xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                            <w:tab w:val="right" w:leader="dot" w:pos="9600"/>
+                        </w:tabs>"""
+                    )
+                    pPr.append(tabs)
+                    p.text = ""
+                    is_bold = "Chapter" in label or label in ["Bibliography", "Appendix"]
+                    r1 = p.add_run(label)
+                    r1.font.name = "Times New Roman"
+                    r1.font.size = Pt(10)
+                    r1.bold = is_bold
+                    r2 = p.add_run(f"\t{pg_num}")
+                    r2.font.name = "Times New Roman"
+                    r2.font.size = Pt(10)
+                    r2.bold = is_bold
+
+                    updated_labels.add(label)
                     para_by_label[label] = p
+                    if label == "1.1 Project Description":
+                        p_1_1_elem = copy.deepcopy(p._p)
                     break
 
-        # Insert extra entries not in template (in reverse order after anchor = correct order)
-        if "1.1 Project Description" in para_by_label:
-            anchor = para_by_label["1.1 Project Description"]
-            for lbl in reversed(["1.2 Background", "1.3 Problem Statement", "1.4 Objectives", "1.5 Scope"]):
-                _insert_toc_entry_after(anchor, lbl, toc_pages.get(lbl, 2), style="Body_Text")
+        # Insert 1.2 to 1.5 by copying 1.1 XML exactly
+        if p_1_1_elem is not None and "1.1 Project Description" in para_by_label:
+            ref_elem = para_by_label["1.1 Project Description"]._p
+            for sub_lbl in reversed(["1.2 Background", "1.3 Problem Statement", "1.4 Objectives", "1.5 Scope"]):
+                sub_pg = toc_pages.get(sub_lbl, 2)
+                cloned = make_entry_from_1_1(p_1_1_elem, sub_lbl, sub_pg, is_bold=False)
+                ref_elem.addnext(cloned)
 
-        if "Implementation" in para_by_label:
-            anchor = para_by_label["Implementation"]
-            ss_label = "6.3 System Screenshots & Interface Placeholders"
-            ss_pg = toc_pages.get("6.3 System Screenshots & Interface Placeholders",
-                                   toc_pages.get("6.3 System Screenshots", 23))
-            _insert_toc_entry_after(anchor, ss_label, ss_pg, style="List_Paragraph")
+        # Insert 6.3 System Screenshots after 6.2 Implementation by copying 1.1 XML
+        if p_1_1_elem is not None and "Implementation" in para_by_label:
+            ref_elem = para_by_label["Implementation"]._p
+            ss_lbl = "6.3 System Screenshots & Interface Placeholders"
+            ss_pg = toc_pages.get(ss_lbl, 22)
+            cloned = make_entry_from_1_1(p_1_1_elem, ss_lbl, ss_pg, is_bold=False)
+            ref_elem.addnext(cloned)
 
-        if "Chapter 9: Future Enhancements" in para_by_label:
-            anchor = para_by_label["Chapter 9: Future Enhancements"]
-            _insert_toc_entry_after(anchor, "Appendix", toc_pages.get("Appendix", 31), style="Normal")
+        # Insert Appendix after Chapter 9 by copying 1.1 XML with bold
+        if p_1_1_elem is not None and "Chapter 9: Future Enhancements" in para_by_label:
+            ref_elem = para_by_label["Chapter 9: Future Enhancements"]._p
+            app_lbl = "Appendix"
+            app_pg = toc_pages.get(app_lbl, 30)
+            cloned = make_entry_from_1_1(p_1_1_elem, app_lbl, app_pg, is_bold=True)
+            ref_elem.addnext(cloned)
 
     # 4. Update List of Figures (Table 3)
     t_lof = doc.tables[3]
     while len(t_lof.rows) > 1:
         t_lof._tbl.remove(t_lof.rows[-1]._tr)
         
-    for fig_no, fig_name in FIGURES_META:
+    for fig_no, num, fig_name in FIGURES_META:
         pg = lof_pages.get(fig_no, 1) if lof_pages else 1
         row = t_lof.add_row()
         cells = row.cells
@@ -233,7 +243,7 @@ def build_docx(toc_pages=None, lof_pages=None, lot_pages=None):
     while len(t_lot.rows) > 1:
         t_lot._tbl.remove(t_lot.rows[-1]._tr)
         
-    for tbl_no, tbl_name in TABLES_META:
+    for tbl_no, num, tbl_name in TABLES_META:
         pg = lot_pages.get(tbl_no, 1) if lot_pages else 1
         row = t_lot.add_row()
         cells = row.cells
@@ -302,11 +312,12 @@ def build_docx(toc_pages=None, lof_pages=None, lot_pages=None):
     doc.save(FINAL_DOCX)
     print("Saved", FINAL_DOCX)
 
+
 def scan_pdf_pages():
     doc = fitz.open(FINAL_PDF)
     print(f"Scanning {FINAL_PDF}: Total pages = {len(doc)}")
     
-    # Find PDF page where body page 1 starts (past the 9 front-matter pages)
+    # Find PDF page where body page 1 starts
     body_start_pdf_page = None
     for p_idx in range(7, len(doc)):
         text = doc[p_idx].get_text()
@@ -323,53 +334,61 @@ def scan_pdf_pages():
     def to_body(pdf_p):
         return max(1, pdf_p - offset)
 
+    # 1. Scan TOC Headings in strict chronological order
     toc_pages = {}
-    current_search_idx = body_start_pdf_page - 1
-    for key, label in TOC_KEYS:
+    current_search_idx = offset
+
+    for label, search_key in ALL_HEADINGS_CHRONOLOGICAL:
         found_pg = None
         for p_idx in range(current_search_idx, len(doc)):
             text = doc[p_idx].get_text()
-            if key.lower() in text.lower():
+            lines = [l.strip().lower() for l in text.split("\n")]
+            if any(l.startswith(search_key.lower()) or l == search_key.lower() or search_key.lower() in l for l in lines):
                 found_pg = to_body(p_idx + 1)
                 current_search_idx = p_idx
                 break
         if not found_pg:
-            print(f"WARNING: Could not find TOC key '{key}' in PDF, falling back to current page {to_body(current_search_idx + 1)}")
+            print(f"WARNING: Could not find TOC key '{search_key}' in PDF, fallback to {to_body(current_search_idx + 1)}")
             found_pg = to_body(current_search_idx + 1)
         toc_pages[label] = found_pg
 
+    # 2. Scan Figure CAPTION pages (strictly look for 'figure X.Y:')
     lof_pages = {}
-    for fig_no, fig_name in FIGURES_META:
+    for fig_no, num, fig_name in FIGURES_META:
         found_pg = None
-        for p_idx in range(body_start_pdf_page - 1, len(doc)):
-            text = doc[p_idx].get_text()
-            if fig_no.lower() in text.lower():
+        target = f"figure {num}:"
+        for p_idx in range(offset, len(doc)):
+            text = doc[p_idx].get_text().lower()
+            if target in text:
                 found_pg = to_body(p_idx + 1)
                 break
         if not found_pg:
-            print(f"WARNING: Could not find figure '{fig_no}' in PDF")
+            print(f"WARNING: Could not find figure caption '{target}' in PDF")
         lof_pages[fig_no] = found_pg or 1
 
+    # 3. Scan Table CAPTION pages (strictly look for 'table X.Y:')
     lot_pages = {}
-    for tbl_no, tbl_name in TABLES_META:
+    for tbl_no, num, tbl_name in TABLES_META:
         found_pg = None
-        for p_idx in range(body_start_pdf_page - 1, len(doc)):
-            text = doc[p_idx].get_text()
-            if tbl_no.lower() in text.lower():
+        target = f"table {num}:"
+        for p_idx in range(offset, len(doc)):
+            text = doc[p_idx].get_text().lower()
+            if target in text:
                 found_pg = to_body(p_idx + 1)
                 break
         if not found_pg:
-            print(f"WARNING: Could not find table '{tbl_no}' in PDF")
+            print(f"WARNING: Could not find table caption '{target}' in PDF")
         lot_pages[tbl_no] = found_pg or 1
 
     return toc_pages, lof_pages, lot_pages
+
 
 if __name__ == "__main__":
     print("=== PASS 1: Initial Build ===")
     build_docx()
     os.system(f"libreoffice --headless --convert-to pdf {FINAL_DOCX}")
     
-    print("\n=== SCANNING PDF PAGE NUMBERS ===")
+    print("\n=== SCANNING PDF PAGE NUMBERS (CAPTION ACCURATE) ===")
     toc_p, lof_p, lot_p = scan_pdf_pages()
     print("TOC Pages:", toc_p)
     print("LOF Pages:", lof_p)
