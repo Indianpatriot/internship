@@ -719,8 +719,10 @@ def test_quality_problem8_paper_header_values():
 def test_clean_book_name_not_shadowed_in_app():
     """Verify that clean_book_name imported in app.py is never assigned as a string variable."""
     import ast
-    with open("app.py", "r") as f:
-        tree = ast.parse(f.read(), filename="app.py")
+    from pathlib import Path
+    app_path = Path(__file__).resolve().parent.parent / "app.py"
+    with open(app_path, "r", encoding="utf-8") as f:
+        tree = ast.parse(f.read(), filename=str(app_path))
 
     assigned_targets = set()
     for node in ast.walk(tree):
@@ -994,8 +996,10 @@ def test_autofill_textbook_mapping_integration():
 def test_app_unmapped_units_defined():
     """Verify that unmapped_units and books are defined in app.py before the generation button check."""
     import ast
-    with open("app.py", "r") as f:
-        tree = ast.parse(f.read(), filename="app.py")
+    from pathlib import Path
+    app_path = Path(__file__).resolve().parent.parent / "app.py"
+    with open(app_path, "r", encoding="utf-8") as f:
+        tree = ast.parse(f.read(), filename=str(app_path))
 
     assigned_names = set()
     for node in ast.walk(tree):

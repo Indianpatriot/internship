@@ -14,10 +14,38 @@ def _norm(text: str) -> str:
 
 
 def _line_record(line, page_no, page_h):
-    spans = [s for s in line["spans"] if s["text"].strip()]
+    raw_spans = line["spans"]
+    spans = [s for s in raw_spans if s["text"].strip()]
     if not spans:
         return None
-    text = re.sub(r"\s+", " ", "".join(s["text"] for s in spans)).strip()
+
+    parts: list[str] = []
+    pending_space = False
+    prev_x1: float | None = None
+    for s in raw_spans:
+        raw_t = s.get("text", "")
+        if not raw_t.strip():
+            if raw_t and parts:
+                pending_space = True
+            continue
+        bbox = s.get("bbox")
+        size = float(s.get("size", 10.0) or 10.0)
+        if parts:
+            has_bbox_gap = (
+                bbox is not None
+                and prev_x1 is not None
+                and (float(bbox[0]) - prev_x1) > max(1.0, 0.15 * size)
+            )
+            if (pending_space or has_bbox_gap) and not parts[-1].endswith((" ", "\t")) and not raw_t.startswith((" ", "\t")):
+                parts.append(" ")
+        parts.append(raw_t)
+        pending_space = False
+        if bbox is not None and len(bbox) >= 3:
+            prev_x1 = float(bbox[2])
+        else:
+            prev_x1 = None
+
+    text = re.sub(r"\s+", " ", "".join(parts)).strip()
     if not text:
         return None
     chars = Counter()

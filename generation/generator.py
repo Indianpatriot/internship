@@ -8,6 +8,7 @@ Optimized with:
 - Reused chunk embeddings for grounded answer cosine similarity
 """
 import concurrent.futures
+import inspect
 import json
 from pathlib import Path
 import random
@@ -47,8 +48,15 @@ from config import (
     QUESTION_SIMILARITY_DUPLICATE_THRESHOLD,
 )
 from generation.cache import get_cached_response, store_cached_response
+from generation.glossary import apply_glossary_replacements, clean_glossary_terms
 from generation.prompts import build_answer_prompt, build_prompt, build_combined_answer_scheme_prompt
+from generation.sanitizer import sanitize_all_output, sanitize_question_record
 from generation.scheme_generator import build_fallback_scheme, extract_json_object, generate_scheme, repair_scheme_marks
+from generation.scheme_validators import (
+    check_or_twin_depth_parity,
+    check_rubric_stem_mismatch,
+    derive_scheme_and_answer_from_points,
+)
 from generation.ollama_client import get_num_predict_for_marks
 from contracts import validate_marking_scheme
 from retrieval.sources import is_content_chunk, select_chunks_for_unit
@@ -79,18 +87,20 @@ TEXTBOOK_REF_PATTERNS = [
 ]
 TEXTBOOK_REF_RE = re.compile("|".join(TEXTBOOK_REF_PATTERNS), re.I)
 
-# Problem 4: Banned deictic and relative reference patterns
+# Problem 4: Banned deictic and relative reference patterns (avoiding false positives on normal English)
 UNSEEN_MATERIAL_PATTERNS = [
-    r"\bprovided\b",
-    r"\babove\b",
-    r"\bbelow\b",
+    r"\bthe\s+provided\s+(?:text|context|passage|snippet|excerpt|example|code|output|diagram|table|listing)\b",
+    r"\bprovided\s+(?:text|context|passage|snippet|excerpt|code|diagram|table|listing)\b",
+    r"\b(?:based\s+on|using|from)\s+what\s+is\s+provided\b",
+    r"\b(?:as\s+(?:shown|given|described|mentioned|illustrated|listed|defined)\s+(?:above|below)|below\s*[?:]|above\s*[?:])\b",
+    r"\bthe\s+(?:code\s+snippet|snippet|diagram|table|listing)\s+(?:above|below)\b",
     r"\bthe\s+example\b",
     r"\bthe\s+technique\b",
     r"\bthis\s+technique\b",
     r"\bthe\s+listing\b",
-    r"\bListing\s+\d+\b",
+    r"\bListing\s+\d+(?:\.\d+)?\b",
     r"\bthe\s+describe\s+method\b",
-    r"\bthe\s+context\b",
+    r"\b(?:in|from|based\s+on)\s+the\s+(?:given|provided)\s+context\b",
     r"\bin\s+the\s+passage\b",
 ]
 UNSEEN_MATERIAL_RE = re.compile("|".join(UNSEEN_MATERIAL_PATTERNS), re.I)
@@ -365,17 +375,22 @@ def check_currency_watchlist(text: str) -> list[str]:
 
 DEICTIC_PATTERNS = [
     r"\bat the time of writing\b",
-    r"\bthe author\b",
+    r"\bthe author(?:s)?\b",
     r"\bin this chapter\b",
     r"\bin this section\b",
     r"\bthis chapter\b",
     r"\bthis section\b",
+    r"\bthis approach\b",
     r"\bthe following example\b",
+    r"\bin\s+the\s+[a-z0-9._-]+\s+example\b",
+    r"\blike\s+that\b",
+    r"\bas\s+shown(?:\s+in\s+the\s+(?:diagram|figure|table))?\b",
+    r"\bthe\s+above\b",
     r"\bas seen above\b",
     r"\bas mentioned earlier\b",
     r"\bin the preceding section\b",
-    r"\bthe provided context\b",
-    r"\bthe provided passage\b",
+    r"\bthe provided (?:context|passage|text)\b",
+    r"\bbased on the provided passage\b",
 ]
 DEICTIC_RE = re.compile("|".join(DEICTIC_PATTERNS), re.I)
 
@@ -385,6 +400,7 @@ PRESUPPOSITION_PATTERNS = [
     r"\bwhich\s+(?:would|do)\s+you\s+(?:choose|prefer)\b",
     r"\bexplain\s+your\s+(?:choice|selection|decision|reason)\b",
     r"\bwhat\s+is\s+your\s+(?:choice|recommendation)\b",
+    r"\brecommend\s+that\b",
 ]
 PRESUPPOSITION_RE = re.compile("|".join(PRESUPPOSITION_PATTERNS), re.I)
 
@@ -393,55 +409,105 @@ PREMISE_IN_STEM_PATTERNS = [
 ]
 PREMISE_IN_STEM_RE = re.compile("|".join(PREMISE_IN_STEM_PATTERNS), re.I)
 
+_VALID_DOCKER_SUBCOMMANDS_AND_TERMS = {
+    # CLI subcommands
+    "run", "exec", "ps", "build", "buildx", "pull", "push", "images", "image",
+    "container", "containers", "network", "networks", "volume", "volumes",
+    "compose", "swarm", "service", "services", "stack", "node", "nodes",
+    "secret", "secrets", "config", "configs", "plugin", "plugins", "system",
+    "info", "version", "login", "logout", "tag", "save", "load", "import",
+    "export", "commit", "cp", "diff", "history", "inspect", "kill", "logs",
+    "pause", "unpause", "port", "rename", "restart", "rm", "rmi", "search",
+    "start", "stats", "stop", "top", "update", "wait", "create", "attach",
+    "events", "init", "trust", "manifest", "context", "help", "checkpoint",
+    # Non-command domain prose phrases following "docker ..."
+    "daemon", "engine", "architecture", "virtualization", "isolation", "hub",
+    "registry", "registries", "host", "hosts", "client", "cli", "socket",
+    "desktop", "machine", "links", "object", "objects", "layer", "layers",
+    "networking", "storage", "security", "cluster", "clusters", "deployment",
+    "deployments", "workflow", "workflows", "environment", "environments",
+    "fundamentals", "basics", "benefits", "features", "command", "commands",
+    "syntax", "tool", "tools", "runtime", "process", "processes", "based",
+    "and", "or", "to", "in", "for", "with", "is", "are", "was", "were",
+    "can", "may", "must", "uses", "using", "via", "vs", "versus", "over",
+}
+
+_VALID_KUBECTL_SUBCOMMANDS_AND_TERMS = {
+    "get", "apply", "create", "delete", "describe", "exec", "logs", "expose",
+    "run", "scale", "autoscale", "rollout", "set", "edit", "patch", "replace",
+    "annotate", "label", "cordon", "uncordon", "drain", "taint", "top",
+    "port-forward", "proxy", "cp", "attach", "auth", "cluster-info", "config",
+    "ctx", "ns", "diff", "explain", "kustomize", "plugin", "version",
+    "api-resources", "api-versions", "wait", "debug", "events", "completion",
+    "command", "commands", "cli", "syntax", "tool", "tools", "utility",
+    "to", "for", "in", "and", "or", "is", "are", "was", "were", "with", "via",
+}
+
+
+def _find_unknown_cli_command(stem: str) -> Optional[str]:
+    """Detect invalid docker/kubectl subcommands while allowing valid domain prose."""
+    for m in re.finditer(r"\b(docker|kubectl)\s+([a-z][a-z0-9_-]*)\b", stem or "", re.I):
+        tool = m.group(1).lower()
+        sub = m.group(2).lower()
+        allowed = _VALID_DOCKER_SUBCOMMANDS_AND_TERMS if tool == "docker" else _VALID_KUBECTL_SUBCOMMANDS_AND_TERMS
+        if sub not in allowed:
+            return f"{tool} {m.group(2)}"
+    return None
+
 
 def lint_question_stem(stem: str, marks: Optional[int] = None) -> tuple[bool, str]:
-    """Rule-based stem linter for academic paper standards (PART E)."""
+    """Rule-based stem linter for academic paper standards (PART E & Stage 3)."""
     s = (stem or "").strip()
     if not s:
-        return False, "empty stem"
+        return False, "STEM_LINT(empty): empty stem"
 
     # 1. Banned deictic book-references
     m_deictic = DEICTIC_RE.search(s)
     if m_deictic:
-        return False, f"stem contains book-deictic phrase: '{m_deictic.group(0)}'"
+        return False, f"STEM_LINT(book_ref): stem contains book-deictic phrase: '{m_deictic.group(0)}'"
 
-    # 2. Presuppositions ('Justify YOUR choice')
+    # 2. Presuppositions ('Justify YOUR choice' / biased recommendation)
     m_presup = PRESUPPOSITION_RE.search(s)
     if m_presup:
-        return False, f"stem contains personalized presupposition: '{m_presup.group(0)}'"
+        return False, f"STEM_LINT(presupposition): stem contains personalized presupposition: '{m_presup.group(0)}'"
 
     # 3. Premise in stem
     m_premise = PREMISE_IN_STEM_RE.search(s)
     if m_premise:
-        return False, f"stem contains unverified hypothetical premise: '{m_premise.group(0)}'"
+        return False, f"STEM_LINT(premise): stem contains unverified hypothetical premise: '{m_premise.group(0)}'"
 
-    # 4. Stray quotes and typos
+    # 4. Unknown CLI subcommand check
+    bad_cmd = _find_unknown_cli_command(s)
+    if bad_cmd:
+        return False, f"STEM_LINT(unknown_cmd): stem references unrecognized CLI command '{bad_cmd}'"
+
+    # 5. Stray quotes and typos
     if s.count('"') % 2 != 0:
-        return False, "stem contains unbalanced double quotes"
+        return False, "STEM_LINT(quotes): stem contains unbalanced double quotes"
     if s.startswith(('"', "'")) or s.endswith(('"', "'")):
-        return False, "stem has stray leading or trailing quotation marks"
+        return False, "STEM_LINT(quotes): stem has stray leading or trailing quotation marks"
     if re.search(r"\?\?|\.\.|,,|!\?", s):
-        return False, "stem contains duplicated punctuation marks (e.g. ?? or ..)"
+        return False, "STEM_LINT(punctuation): stem contains duplicated punctuation marks (e.g. ?? or ..)"
 
-    # 5. Two-part stems under 6 marks
+    # 6. Two-part stems under 6 marks
     m_val = marks or 5
     if m_val < 6:
         if s.count("?") > 1:
-            return False, f"two-part compound stem ({s.count('?')} questions) not permitted under 6 marks"
+            return False, f"STEM_LINT(compound): two-part compound stem ({s.count('?')} questions) not permitted under 6 marks"
         if re.search(r"\b(?:explain|describe|define|state|what\s+is)\b.*\band\s+(?:evaluate|analyze|justify|compare|how\s+does)\b", s, re.I):
-            return False, "two-part compound stem with multiple distinct cognitive tasks not permitted under 6 marks"
+            return False, "STEM_LINT(compound): two-part compound stem with multiple distinct cognitive tasks not permitted under 6 marks"
 
     return True, "ok"
 
 
 def validate_known_technical_facts(question: str, answer: str) -> tuple[bool, str]:
-    """Validate answers against known technical traps and hallucinations (PART E)."""
+    """Validate answers against known technical traps and hallucinations (PART E & Stage 5)."""
     q_lower = (question or "").lower()
     a_lower = (answer or "").lower()
 
     # Trap 1: docker export config loss
     if "docker export" in q_lower or "docker export" in a_lower:
-        if any(w in a_lower for w in ["preserves config", "maintains env", "retains cmd", "keeps entrypoint", "saves metadata"]):
+        if any(w in a_lower for w in ["preserves config", "maintains env", "retains cmd", "keeps entrypoint", "saves metadata", "preserves metadata"]):
             return False, "docker export loses metadata (CMD, ENTRYPOINT, ENV, volumes) and only exports the container filesystem; claiming it preserves configuration is factually wrong"
 
     # Trap 2: docker build creates Dockerfile
@@ -458,6 +524,20 @@ def validate_known_technical_facts(question: str, answer: str) -> tuple[bool, st
     if "replicationcontroller" in q_lower or "replicationcontroller" in a_lower:
         if any(w in a_lower for w in ["restartpolicy: onfailure", "restartpolicy: never", "restartpolicy onfailure", "restartpolicy never"]):
             return False, "ReplicationController only supports restartPolicy: Always; OnFailure and Never are invalid for ReplicationController pods"
+
+    # Trap 5: Jenkins Docker Swarm plugin fallacy
+    if ("jenkins" in q_lower or "jenkins" in a_lower) and ("docker swarm plugin" in a_lower or ("swarm plugin" in a_lower and "jenkins" in q_lower)):
+        return False, "Jenkins integrates with container orchestrators (e.g. Kubernetes plugin or native Docker agent templates); recommending the unmaintained Docker Swarm plugin for dynamic agents is invalid"
+
+    # Trap 6: Deployment vs StatefulSet ordering & stable identity
+    if ("deployment" in q_lower or "deployment" in a_lower) and "statefulset" not in a_lower:
+        if any(phrase in a_lower for phrase in [
+            "ordered deployment",
+            "stable network identity",
+            "stable unique network",
+            "ordered, graceful deployment",
+        ]):
+            return False, "Deployment manages stateless interchangeable pods; ordered deployment and stable network identity are guarantees of StatefulSet, not Deployment"
 
     return True, "ok"
 
@@ -501,23 +581,55 @@ def check_hallucinated_tokens(answer: str, context: str) -> list[str]:
     return ungrounded
 
 
+_OPPOSING_PARADIGMS = [
+    ("devops", "noops", "DevOps vs NoOps", ("shared", "ownership", "continuous delivery", "automation"), ("eliminates", "noops", "completely", "autonomous")),
+]
+
+
 def check_cross_slot_contradictions(questions: list[dict[str, Any]], embedder: Any = None) -> list[tuple[int, int, str]]:
-    """Problem 2.3: Compare statements about the same concept across slots; flag contradictions for review."""
-    contradictions = []
+    """Problem 2.3 & Stage 3: Compare statements/paradigms across slots; flag contradictions as CROSS(<id>)."""
+    contradictions: list[tuple[int, int, str]] = []
+    seen_pairs: set[tuple[int, int]] = set()
     items = []
     for idx, q in enumerate(questions):
-        ans = q.get("answer", "")
+        q_txt = q.get("question", "") or ""
+        ans = q.get("answer", "") or ""
         if ans and not ans.startswith("[NEEDS REVIEW"):
             sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", ans) if len(s.split()) >= 4]
-            items.append((idx, q, sents))
+            items.append((idx, q, sents, f"{q_txt} {ans}".lower()))
 
-    NEGATION_WORDS = {"not", "never", "no", "cannot", "neither", "nor", "fails", "without", "lost", "destroy"}
-    AFFIRMATION_WORDS = {"restarts", "retained", "survives", "preserves", "maintains", "handled", "recovers"}
+    NEGATION_WORDS = {"not", "never", "no", "cannot", "neither", "nor", "fails", "without", "lost", "destroy", "eliminates"}
+    AFFIRMATION_WORDS = {"restarts", "retained", "survives", "preserves", "maintains", "handled", "recovers", "establishes", "shared"}
 
     for a_i in range(len(items)):
-        idx_a, q_a, sents_a = items[a_i]
+        idx_a, q_a, sents_a, blob_a = items[a_i]
+        id_a = q_a.get("id", f"Slot{idx_a + 1}")
         for b_i in range(a_i + 1, len(items)):
-            idx_b, q_b, sents_b = items[b_i]
+            idx_b, q_b, sents_b, blob_b = items[b_i]
+            id_b = q_b.get("id", f"Slot{idx_b + 1}")
+
+            # 1. Explicit opposing paradigm detection (e.g. DevOps vs NoOps)
+            flagged_pair = False
+            for term_x, term_y, pair_label, cues_x, cues_y in _OPPOSING_PARADIGMS:
+                x_in_a = bool(re.search(rf"\b{re.escape(term_x)}\b", blob_a))
+                y_in_b = bool(re.search(rf"\b{re.escape(term_y)}\b", blob_b))
+                y_in_a = bool(re.search(rf"\b{re.escape(term_y)}\b", blob_a))
+                x_in_b = bool(re.search(rf"\b{re.escape(term_x)}\b", blob_b))
+                if (x_in_a and y_in_b) or (y_in_a and x_in_b):
+                    has_cues = (
+                        any(c in blob_a or c in blob_b for c in cues_x)
+                        and any(c in blob_a or c in blob_b for c in cues_y)
+                    )
+                    if has_cues:
+                        msg = f"CROSS({id_b}): contradiction ({pair_label}) between {id_a} and {id_b}"
+                        contradictions.append((idx_a, idx_b, msg))
+                        seen_pairs.add((idx_a, idx_b))
+                        flagged_pair = True
+                        break
+            if flagged_pair:
+                continue
+
+            # 2. Same-topic sentence negation vs affirmation contradiction
             for sa in sents_a:
                 sa_words = set(re.findall(r"\b[a-zA-Z]{3,}\b", sa.lower()))
                 for sb in sents_b:
@@ -529,8 +641,9 @@ def check_cross_slot_contradictions(questions: list[dict[str, Any]], embedder: A
                         aff_a = bool(sa_words & AFFIRMATION_WORDS)
                         aff_b = bool(sb_words & AFFIRMATION_WORDS)
                         if (neg_a and aff_b) or (neg_b and aff_a) or (neg_a != neg_b and len(overlap) >= 4):
-                            msg = f"potential cross-slot contradiction between {q_a.get('id', 'Slot')} and {q_b.get('id', 'Slot')}: '{sa[:50]}...' vs '{sb[:50]}...'"
+                            msg = f"CROSS({id_b}): potential cross-slot contradiction between {id_a} and {id_b}: '{sa[:50]}...' vs '{sb[:50]}...'"
                             contradictions.append((idx_a, idx_b, msg))
+                            seen_pairs.add((idx_a, idx_b))
                             break
     return contradictions
 
@@ -540,7 +653,18 @@ CO_STOPWORDS = {
     "into", "over", "able", "student", "students", "understand", "explain",
     "apply", "analyze", "evaluate", "create", "concepts", "basics", "principles",
     "course", "outcome", "outcomes", "learn", "study", "general", "overview",
+    "using", "usage", "fundamentals",
 }
+
+
+def _norm_anchor_token(word: str) -> str:
+    """Normalize simple plural nouns so CO anchor matching matches singular/plural variants."""
+    w = (word or "").lower()
+    if len(w) > 4 and w.endswith("ies"):
+        return w[:-3] + "y"
+    if len(w) > 4 and w.endswith("s") and not w.endswith(("ss", "is", "us")):
+        return w[:-1]
+    return w
 
 
 def verify_question_co_alignment(
@@ -550,10 +674,10 @@ def verify_question_co_alignment(
     threshold: float = CO_SIMILARITY_THRESHOLD,
     margin: float = 0.15,
 ) -> list[tuple[int, str]]:
-    """Post-generation Course Outcome (CO) verification (PART F).
+    """Post-generation Course Outcome (CO) verification (PART F & Stage 4).
 
     Checks:
-    1. Keyword anchors: Identifies content anchors per CO and flags strong cross-CO keywords with 0 target overlap.
+    1. Keyword anchors (singular/plural normalized): identifies content anchors per CO and flags strong cross-CO keywords with weak target overlap.
     2. Vector embedding similarity & margin check when an embedder is provided.
 
     Returns:
@@ -564,10 +688,10 @@ def verify_question_co_alignment(
 
     mismatches: list[tuple[int, str]] = []
 
-    # 1. Build keyword anchors per CO
+    # 1. Build normalized keyword anchors per CO
     co_anchors: dict[str, set[str]] = {}
     for co_code, desc in outcome_descs.items():
-        words = set(re.findall(r"\b[a-zA-Z]{4,}\b", (desc or "").lower()))
+        words = {_norm_anchor_token(w) for w in re.findall(r"\b[a-zA-Z]{3,}\b", (desc or "").lower()) if w.lower() not in CO_STOPWORDS}
         co_anchors[co_code] = words - CO_STOPWORDS
 
     # 2. Vectorized embedding check (if embedder provided)
@@ -594,7 +718,6 @@ def verify_question_co_alignment(
                     co_vec = co_embs_map.get(co_code)
                     if co_vec is not None:
                         sim_val = float(np.dot(q_embs[k], co_vec))
-                        # Check margin against other COs
                         other_sims = {c: float(np.dot(q_embs[k], co_embs_map[c])) for c in co_keys if c != co_code}
                         max_other = max(other_sims.values()) if other_sims else 0.0
                         best_other_co = max(other_sims, key=other_sims.get) if other_sims else None
@@ -619,12 +742,12 @@ def verify_question_co_alignment(
         if q_rec.get("needs_review") or not q_rec.get("valid", True):
             continue
 
-        q_words = set(re.findall(r"\b[a-zA-Z]{4,}\b", (q_rec.get("question", "") + " " + q_rec.get("answer", "")).lower())) - CO_STOPWORDS
+        raw_tokens = re.findall(r"\b[a-zA-Z]{3,}\b", (q_rec.get("question", "") + " " + q_rec.get("answer", "")).lower())
+        q_words = {_norm_anchor_token(w) for w in raw_tokens if w not in CO_STOPWORDS} - CO_STOPWORDS
         target_anchors = co_anchors.get(co_code, set())
         target_overlap = len(q_words & target_anchors)
 
         if target_overlap <= 1 and len(target_anchors) >= 2:
-            # Check if another CO has strong keyword overlap
             other_overlaps = {
                 c: len(q_words & anchors)
                 for c, anchors in co_anchors.items()
@@ -632,7 +755,7 @@ def verify_question_co_alignment(
             }
             max_other = max(other_overlaps.values()) if other_overlaps else 0
             best_other = max(other_overlaps, key=other_overlaps.get) if other_overlaps else None
-            if max_other >= 3 and (max_other - target_overlap >= 2):
+            if (target_overlap == 0 and max_other >= 2) or (max_other >= 3 and (max_other - target_overlap >= 2)):
                 mismatches.append(
                     (idx, f"CO mismatch - review (keyword overlap with {best_other} vs {co_code})")
                 )
@@ -811,7 +934,7 @@ def clean_answer_text(text: str) -> tuple[str, list[str]]:
 
 
 def clean_output(raw: str) -> str:
-    """Strip fences, preambles, numbering and quotes from LLM output."""
+    """Strip fences, preambles, numbering, Bloom label prefixes, and quotes from LLM output."""
     text = re.sub(r"^```\w*|```$", "", (raw or "").strip(), flags=re.M).strip()
     lines = [l.strip() for l in text.splitlines() if l.strip()]
     if not lines:
@@ -823,6 +946,13 @@ def clean_output(raw: str) -> str:
             break
     q = re.sub(r"^(question|q)\s*\d*\s*[:.)-]\s*", "", q, flags=re.I)
     q = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", q)
+    q = re.sub(
+        r"^(?:L[1-6]\s*(?:\([^)]+\))?\s*[:\-]\s*|"
+        r"(?:Remember|Understand|Apply|Analyze|Analyse|Evaluate|Create)\s*[:\-]\s*)",
+        "",
+        q,
+        flags=re.I,
+    )
     return q.strip(" \"'“”*_`")
 
 
@@ -833,6 +963,109 @@ def _jaccard(a: str, b: str) -> float:
 
 def is_duplicate(q, seen, threshold=0.8):
     return any(_jaccard(q, s) >= threshold for s in seen)
+
+
+def _validate_candidate_question(
+    raw: str,
+    *,
+    level: str,
+    kd: str,
+    context: str,
+    marks: Optional[int],
+    has_numbers: bool,
+    attempts: int,
+    effective_retries: int,
+    knowledge_dimension: Optional[str],
+    exclude_deprecated: bool,
+) -> tuple[bool, str, str, str]:
+    """Run unified validation and deterministic repair on a generated question stem."""
+    q = sanitize_all_output(clean_output(raw))
+    ok, reason = validate_question(q, level)
+    reason_code = (
+        ReasonCode.BLOOM_VERB_FAIL.value
+        if any(k in (reason or "").lower() for k in ("verb", "bloom", "level"))
+        else ReasonCode.STEM_LINT.value
+    )
+    if not ok:
+        return False, q, reason, reason_code
+
+    has_unseen, unseen_msg = has_unseen_material_reference(q, is_question=True)
+    if has_unseen:
+        return False, q, unseen_msg, ReasonCode.STEM_LINT.value
+
+    if has_textbook_reference(q):
+        return False, q, "question contains textbook references", ReasonCode.STEM_LINT.value
+
+    if is_truncated_text(q, is_question=True):
+        return False, q, "question is truncated", ReasonCode.STEM_LINT.value
+
+    if is_circular_question(q):
+        return False, q, "circular question", ReasonCode.STEM_LINT.value
+
+    if not check_compare_entities_in_context(q, context):
+        return False, q, "compared entities not found in context", ReasonCode.GROUNDING_FAIL.value
+
+    if not has_numbers and first_word(q) in ("compute", "calculate"):
+        new_v = nearest_valid_kd_verb("demonstrate", level, kd)
+        q = replace_question_verb(q, new_v)
+        ok, reason = validate_question(q, level)
+        if not ok:
+            return False, q, reason, ReasonCode.BLOOM_VERB_FAIL.value
+
+    if knowledge_dimension:
+        from blooms.verb_bank import correct_stem_verb_for_kd
+        corr_q, was_corr, _ = correct_stem_verb_for_kd(q, level, kd)
+        if was_corr:
+            v_ok, v_reason = validate_question(corr_q, level)
+            if v_ok:
+                q = corr_q
+            else:
+                return False, q, v_reason, ReasonCode.BLOOM_VERB_FAIL.value
+        else:
+            ok_kd, kd_reason = validate_question_kd(q, level, kd)
+            if not ok_kd:
+                if attempts < effective_retries:
+                    return False, q, kd_reason, ReasonCode.BLOOM_VERB_FAIL.value
+                old_verb = first_word(q)
+                new_verb = nearest_valid_kd_verb(old_verb, level, kd)
+                q = replace_question_verb(q, new_verb)
+                ok, reason = validate_question(q, level)
+                if not ok:
+                    return False, q, reason, ReasonCode.BLOOM_VERB_FAIL.value
+
+    q = simplify_stem_demands(q, marks)
+    max_dem = 2 if (marks or 5) <= 5 else (3 if (marks or 5) <= 8 else 4)
+    if count_stem_demands(q) > max_dem and attempts < effective_retries:
+        return (
+            False,
+            q,
+            f"overloaded stem ({count_stem_demands(q)} demands > max {max_dem})",
+            ReasonCode.STEM_LINT.value,
+        )
+
+    if is_underspecified_stem(q):
+        return (
+            False,
+            q,
+            "underspecified stem: refers to 'the tools' / 'the approach' without naming referent",
+            ReasonCode.STEM_LINT.value,
+        )
+
+    ok_l1, l1_msg = check_l1_marks_demand(q, level, marks)
+    if not ok_l1:
+        return False, q, l1_msg, ReasonCode.ANSWER_RUBRIC.value
+
+    ok_lint, lint_msg = lint_question_stem(q, marks=marks)
+    if not ok_lint:
+        return False, q, lint_msg, ReasonCode.STEM_LINT.value
+
+    if exclude_deprecated:
+        dep_terms = check_currency_watchlist(q)
+        if dep_terms:
+            return False, q, f"stem contains deprecated technology '{dep_terms[0]}'", ReasonCode.OUTDATED.value
+
+    q = sanitize_all_output(clean_glossary_terms(q))
+    return True, q, "ok", "OK"
 
 
 def generate_question(
@@ -864,7 +1097,6 @@ def generate_question(
     effective_retries = max_retries if is_mock else min(max_retries, 2)
 
     for attempts in range(1, effective_retries + 1):
-        # Sample verbs constrained by both Bloom's level and Knowledge Dimension (Problem 6)
         verbs = sample_kd_verbs(level, kd, k_verbs, rng)
         if not has_numbers:
             verbs = [v for v in verbs if v.lower() not in ("compute", "calculate")]
@@ -874,201 +1106,32 @@ def generate_question(
                 verbs = rng.sample(verbs, min(k_verbs, len(verbs))) if verbs else sample_verbs(level, k_verbs, rng)
 
         prompt = build_prompt(context, level, verbs, marks=marks, knowledge_dimension=kd, used_topics=used_topics)
+        if attempts > 1:
+            prompt = (
+                f"{prompt}\n\nNote: Start directly with one of: {', '.join(verbs)}. "
+                f"Keep the stem completely self-contained without references to chapters, examples, or provided text."
+            )
         temp = min(0.3 + 0.2 * (attempts - 1), 0.9)
 
         cached = get_cached_response(prompt, client_model, temperature=temp, force_regenerate=force_regenerate)
-        if cached:
-            raw = cached
-        else:
-            raw = client.generate(prompt, temperature=temp, num_predict=num_predict)
+        raw = cached if cached else client.generate(prompt, temperature=temp, num_predict=num_predict)
 
-        q = clean_output(raw)
-        ok, reason = validate_question(q, level)
-        if not ok:
-            reason_code = ReasonCode.BLOOM_VERB_FAIL.value if any(k in (reason or "").lower() for k in ("verb", "bloom", "level")) else ReasonCode.STEM_LINT.value
-
-        # Check unseen material / relative references (Problem 4)
-        if ok:
-            has_unseen, unseen_msg = has_unseen_material_reference(q, is_question=True)
-            if has_unseen:
-                ok = False
-                reason = unseen_msg
-                reason_code = ReasonCode.STEM_LINT.value
-
-        # Check textbook references
-        if ok and has_textbook_reference(q):
-            ok = False
-            reason = "question contains textbook references"
-            reason_code = ReasonCode.STEM_LINT.value
-
-        # Check truncation
-        if ok and is_truncated_text(q, is_question=True):
-            ok = False
-            reason = "question is truncated"
-            reason_code = ReasonCode.STEM_LINT.value
-
-        # Check circularity (Problem 5.4)
-        if ok and is_circular_question(q):
-            ok = False
-            reason = "circular question"
-            reason_code = ReasonCode.STEM_LINT.value
-
-        # Check compare entities in context (Problem 5.3)
-        if ok and not check_compare_entities_in_context(q, context):
-            ok = False
-            reason = "compared entities not found in context"
-            reason_code = ReasonCode.GROUNDING_FAIL.value
-
-        # Check numeric context for compute/calculate (Problem 5.5)
-        if ok and not has_numbers and first_word(q) in ("compute", "calculate"):
-            old_v = first_word(q)
-            new_v = nearest_valid_kd_verb("demonstrate", level, kd)
-            q = replace_question_verb(q, new_v)
-            ok, reason = validate_question(q, level)
-            if not ok:
-                reason_code = ReasonCode.BLOOM_VERB_FAIL.value
-
-        # Check Knowledge Dimension verb alignment (Problem 5)
-        if ok and knowledge_dimension:
-            from blooms.verb_bank import correct_stem_verb_for_kd
-            corr_q, was_corr, _ = correct_stem_verb_for_kd(q, level, kd)
-            if was_corr:
-                v_ok, _ = validate_question(corr_q, level)
-                if v_ok:
-                    q = corr_q
-                else:
-                    reason_code = ReasonCode.BLOOM_VERB_FAIL.value
-            else:
-                ok_kd, kd_reason = validate_question_kd(q, level, kd)
-                if not ok_kd:
-                    if attempts < max_retries:
-                        ok = False
-                        reason = kd_reason
-                        reason_code = ReasonCode.BLOOM_VERB_FAIL.value
-                    else:
-                        old_verb = first_word(q)
-                        new_verb = nearest_valid_kd_verb(old_verb, level, kd)
-                        q = replace_question_verb(q, new_verb)
-                        ok, reason = validate_question(q, level)
-                        if not ok:
-                            reason_code = ReasonCode.BLOOM_VERB_FAIL.value
-
-        # Check demand limits and trailing choices (Problem 3.2 & 3.3)
-        if ok:
-            q = simplify_stem_demands(q, marks)
-            max_dem = 2 if (marks or 5) <= 5 else (3 if (marks or 5) <= 8 else 4)
-            if count_stem_demands(q) > max_dem and attempts < max_retries:
-                ok = False
-                reason = f"overloaded stem ({count_stem_demands(q)} demands > max {max_dem})"
-                reason_code = ReasonCode.STEM_LINT.value
-
-        # Check underspecified stem (Problem 6.2)
-        if ok and is_underspecified_stem(q):
-            ok = False
-            reason = "underspecified stem: refers to 'the tools' / 'the approach' without naming referent"
-            reason_code = ReasonCode.STEM_LINT.value
-
-        # Check 8+ marks L1 multi-part recall (Problem 6.3)
-        if ok:
-            ok_l1, l1_msg = check_l1_marks_demand(q, level, marks)
-            if not ok_l1:
-                ok = False
-                reason = l1_msg
-                reason_code = ReasonCode.ANSWER_RUBRIC.value
-
-        # Check stem linter (PART E)
-        if ok:
-            ok_lint, lint_msg = lint_question_stem(q, marks=marks)
-            if not ok_lint:
-                ok = False
-                reason = lint_msg
-                reason_code = ReasonCode.STEM_LINT.value
-
-        # Check currency watchlist (PART E)
-        if ok and exclude_deprecated:
-            dep_terms = check_currency_watchlist(q)
-            if dep_terms:
-                ok = False
-                reason = f"stem contains deprecated technology '{dep_terms[0]}'"
-                reason_code = ReasonCode.OUTDATED.value
-
-        # Outdated terms glossary replacement (Problem 6.4)
-        if ok:
-            from generation.glossary import apply_glossary_replacements
-            q = apply_glossary_replacements(q)
-
+        ok, q, reason, reason_code = _validate_candidate_question(
+            raw,
+            level=level,
+            kd=kd,
+            context=context,
+            marks=marks,
+            has_numbers=has_numbers,
+            attempts=attempts,
+            effective_retries=effective_retries,
+            knowledge_dimension=knowledge_dimension,
+            exclude_deprecated=exclude_deprecated,
+        )
         if ok:
             if not cached and not is_truncated_text(q, is_question=True):
                 store_cached_response(prompt, client_model, raw, temperature=temp)
             break
-        elif attempts < max_retries:
-            targeted_verbs = sample_kd_verbs(level, kd, k_verbs, rng)
-            if not has_numbers:
-                targeted_verbs = [v for v in targeted_verbs if v.lower() not in ("compute", "calculate")]
-            targeted_prompt = (
-                f"{prompt}\n\nNote: The question must strictly start with one of: {', '.join(targeted_verbs)}. "
-                f"Ensure the question is self-contained with no references to unseen material, 'provided', or 'the snippet'."
-            )
-            raw = client.generate(targeted_prompt, temperature=temp + 0.1, num_predict=num_predict)
-            q = clean_output(raw)
-            ok, reason = validate_question(q, level)
-            if ok:
-                has_unseen, unseen_msg = has_unseen_material_reference(q, is_question=True)
-                if has_unseen:
-                    ok = False
-                    reason = unseen_msg
-            if ok and has_textbook_reference(q):
-                ok = False
-                reason = "question contains textbook references"
-            if ok and is_truncated_text(q, is_question=True):
-                ok = False
-                reason = "question is truncated"
-            if ok and is_circular_question(q):
-                ok = False
-                reason = "circular question"
-            if ok and not check_compare_entities_in_context(q, context):
-                ok = False
-                reason = "compared entities not found in context"
-            if ok and not has_numbers and first_word(q) in ("compute", "calculate"):
-                new_v = nearest_valid_kd_verb("demonstrate", level, kd)
-                q = replace_question_verb(q, new_v)
-                ok, reason = validate_question(q, level)
-            if ok and knowledge_dimension:
-                from blooms.verb_bank import correct_stem_verb_for_kd
-                corr_q, was_corr, _ = correct_stem_verb_for_kd(q, level, kd)
-                if was_corr:
-                    v_ok, _ = validate_question(corr_q, level)
-                    if v_ok:
-                        q = corr_q
-                else:
-                    ok_kd, kd_reason = validate_question_kd(q, level, kd)
-                    if not ok_kd:
-                        old_verb = first_word(q)
-                        new_verb = nearest_valid_kd_verb(old_verb, level, kd)
-                        q = replace_question_verb(q, new_verb)
-                        ok, reason = validate_question(q, level)
-            if ok:
-                q = simplify_stem_demands(q, marks)
-                max_dem = 2 if (marks or 5) <= 5 else (3 if (marks or 5) <= 8 else 4)
-                if count_stem_demands(q) > max_dem and attempts < max_retries:
-                    ok = False
-                    reason = f"overloaded stem ({count_stem_demands(q)} demands > max {max_dem})"
-            if ok and is_underspecified_stem(q):
-                ok = False
-                reason = "underspecified stem: refers to 'the tools' / 'the approach' without naming referent"
-            if ok:
-                ok_l1, l1_msg = check_l1_marks_demand(q, level, marks)
-                if not ok_l1:
-                    ok = False
-                    reason = l1_msg
-            if ok:
-                from generation.glossary import apply_glossary_replacements
-                q = apply_glossary_replacements(q)
-            attempts += 1
-            if ok:
-                if not is_truncated_text(q, is_question=True):
-                    store_cached_response(prompt, client_model, raw, temperature=temp)
-                break
 
     return {
         "question": q,
@@ -1404,6 +1467,31 @@ def generate_answer(
     return res_dict
 
 
+def _generate_with_optional_json_format(client: Any, prompt: str, temperature: float, num_predict: int) -> str:
+    """Call client.generate requesting JSON mode when supported by the client implementation."""
+    kwargs: dict[str, Any] = {"temperature": temperature, "num_predict": num_predict}
+    try:
+        params = inspect.signature(client.generate).parameters
+        accepts_format = ("format" in params) or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+        if accepts_format:
+            kwargs["format"] = "json"
+    except (TypeError, ValueError):
+        pass
+    return client.generate(prompt, **kwargs)
+
+
+def _fail_combined_answer(reason: str, reason_code: str, scheme_dict: Optional[dict[str, Any]] = None) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
+    return {
+        "answer": "",
+        "answer_alternatives": [],
+        "valid": False,
+        "reason": reason,
+        "reason_code": reason_code,
+    }, scheme_dict
+
+
 def generate_answer_and_scheme(
     question: str,
     chunk: dict[str, Any],
@@ -1416,8 +1504,8 @@ def generate_answer_and_scheme(
 ) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
     """Single-call generation of model answer and itemized marking scheme.
 
-    Combines answer generation and rubric criteria generation into a single prompt,
-    validating criteria sum == marks and falling back to a repair call only upon failure.
+    Enforces JSON parsing (never storing raw JSON text as an answer), validates
+    factual traps, unseen material, truncation, demand coverage, and rubric alignment.
 
     Returns:
         (answer_record, marking_scheme_dict_or_None)
@@ -1433,35 +1521,94 @@ def generate_answer_and_scheme(
         level=lvl,
     )
     client_model = getattr(client, "model", "llama3.1:8b")
-    num_predict = min(600, get_num_predict_for_marks(m, is_answer=True) + 250)
+    num_predict = max(550, min(900, get_num_predict_for_marks(m, is_answer=True) + 320))
 
     cached = get_cached_response(prompt, client_model, temperature=0.2, force_regenerate=force_regenerate)
-    if cached:
-        raw = cached
-    else:
-        raw = client.generate(prompt, temperature=0.2, num_predict=num_predict)
+    raw = cached if cached else _generate_with_optional_json_format(client, prompt, temperature=0.2, num_predict=num_predict)
 
     parsed = extract_json_object(raw)
+    if not parsed or not isinstance(parsed, dict):
+        return _fail_combined_answer("malformed or truncated JSON response", ReasonCode.JSON_PARSE.value)
+
     ans_text = ""
     ans_alts: list[str] = []
-    scheme_dict = None
+    scheme_dict: Optional[dict[str, Any]] = None
+    rubric_flags: list[str] = []
 
-    if parsed and isinstance(parsed, dict) and "answer" in parsed:
-        ans_text = str(parsed.get("answer", "")).strip()
-        ans_alts = list(parsed.get("answer_alternatives", [])) if isinstance(parsed.get("answer_alternatives"), list) else []
-        clean_ans, clean_alts = clean_answer_text(ans_text)
-        ans_text = clean_ans
-        if not ans_alts:
-            ans_alts = clean_alts or ([ans_text] if ans_text else [])
-        if not cached and raw:
-            store_cached_response(prompt, client_model, raw, temperature=0.2)
+    raw_points = parsed.get("points")
+    if isinstance(raw_points, list) and raw_points:
+        derived_ans, derived_scheme, p_flags = derive_scheme_and_answer_from_points(
+            points=raw_points,
+            question_stem=question,
+            expected_marks=m,
+            chunk_id=str(chunk.get("chunk_id") or ""),
+        )
+        ans_text = str(parsed.get("answer") or derived_ans).strip()
+        scheme_dict = derived_scheme
+        rubric_flags.extend(p_flags)
+    elif isinstance(parsed.get("answer"), str):
+        ans_text = parsed["answer"].strip()
 
+    if isinstance(parsed.get("answer_alternatives"), list):
+        ans_alts = [str(a).strip() for a in parsed["answer_alternatives"] if str(a).strip()]
+
+    clean_ans, clean_alts = clean_answer_text(ans_text)
+    ans_text = clean_ans or ans_text
+    if not ans_alts:
+        ans_alts = clean_alts or ([ans_text] if ans_text else [])
+
+    ans_text = sanitize_all_output(clean_glossary_terms(ans_text))
+    ans_alts = [sanitize_all_output(clean_glossary_terms(a)) for a in ans_alts if a]
+
+    if not ans_text or ans_text.lstrip().startswith("{"):
+        return _fail_combined_answer("empty or unparsed JSON answer field", ReasonCode.JSON_PARSE.value)
+
+    is_term_q = bool(TERM_STEM_RE.search(question or ""))
+    min_words = min(15, max(5, int(m * 2))) if not is_term_q else 1
+    word_count = len(ans_text.split())
+    if word_count < min_words:
+        return _fail_combined_answer(
+            f"answer length {word_count} words below minimum {min_words} for {m} marks",
+            ReasonCode.ANSWER_RUBRIC.value,
+        )
+
+    ok_term, term_msg = validate_term_answer(question, ans_text)
+    if not ok_term:
+        return _fail_combined_answer(term_msg, ReasonCode.ANSWER_RUBRIC.value)
+
+    ok_facts, fact_msg = validate_known_technical_facts(question, ans_text)
+    if not ok_facts:
+        return _fail_combined_answer(fact_msg, ReasonCode.ANSWER_RUBRIC.value)
+
+    has_unseen, unseen_msg = has_unseen_material_reference(ans_text, is_question=False)
+    if has_unseen:
+        return _fail_combined_answer(unseen_msg, ReasonCode.GROUNDING_FAIL.value)
+
+    if has_banned_answer_phrases(ans_text):
+        return _fail_combined_answer("answer contains banned phrases (meta commentary / apology)", ReasonCode.ANSWER_RUBRIC.value)
+
+    if has_textbook_reference(ans_text):
+        return _fail_combined_answer("answer contains textbook references", ReasonCode.GROUNDING_FAIL.value)
+
+    if is_truncated_text(ans_text, is_question=False):
+        repaired_ans = truncate_to_last_complete_sentence(ans_text)
+        if len(repaired_ans.split()) >= min_words:
+            ans_text = repaired_ans
+            ans_alts = [repaired_ans]
+        else:
+            return _fail_combined_answer("answer is truncated", ReasonCode.ANSWER_RUBRIC.value)
+
+    cov_ok, cov_msg = check_demand_coverage(question, ans_text)
+    if not cov_ok:
+        return _fail_combined_answer(cov_msg or "missing demanded question content", ReasonCode.ANSWER_RUBRIC.value)
+
+    if scheme_dict is None:
         raw_crit = parsed.get("criteria")
         if isinstance(raw_crit, list) and raw_crit:
             cand_scheme = {
                 "total_marks": m,
                 "criteria": raw_crit,
-                "notes": str(parsed.get("notes", "")),
+                "notes": sanitize_all_output(str(parsed.get("notes", ""))),
                 "is_fallback": False,
             }
             for idx, c in enumerate(cand_scheme["criteria"], 1):
@@ -1470,26 +1617,18 @@ def generate_answer_and_scheme(
                     c.setdefault("kind", "explanation")
                     c.setdefault("reason", f"Criterion {idx} evaluation")
                     c.setdefault("expected", c.get("criterion", "Expected technical details"))
+                    if "marks" in c:
+                        try:
+                            c["marks"] = max(1, round(float(c["marks"])))
+                        except (ValueError, TypeError):
+                            c["marks"] = 1
 
             ok_scheme, _ = validate_marking_scheme(cand_scheme, m)
             if not ok_scheme:
                 ok_scheme = repair_scheme_marks(cand_scheme, m)
             if ok_scheme:
                 scheme_dict = cand_scheme
-
-    if not ans_text:
-        ans_text, ans_alts = clean_answer_text(raw)
-    if ans_text and not ans_alts:
-        ans_alts = [ans_text]
-
-    is_valid_ans = bool(ans_text and len(ans_text.split()) >= min(15, max(5, int(m * 2))))
-    ans_record = {
-        "answer": ans_text,
-        "answer_alternatives": ans_alts,
-        "valid": is_valid_ans,
-        "reason": "ok" if is_valid_ans else "empty or short answer",
-        "reason_code": "OK" if is_valid_ans else ReasonCode.EMPTY_RESPONSE.value,
-    }
+                rubric_flags.extend(check_rubric_stem_mismatch(question, cand_scheme.get("criteria", [])))
 
     if not scheme_dict:
         try:
@@ -1508,6 +1647,22 @@ def generate_answer_and_scheme(
                 answer=ans_text,
                 chunk_text=context,
             )
+
+    if isinstance(scheme_dict, dict) and scheme_dict.get("is_fallback") and "AUTO_SCHEME" not in rubric_flags:
+        rubric_flags.append("AUTO_SCHEME")
+
+    if not cached and raw:
+        store_cached_response(prompt, client_model, raw, temperature=0.2)
+
+    ans_record: dict[str, Any] = {
+        "answer": ans_text,
+        "answer_alternatives": ans_alts,
+        "valid": True,
+        "reason": "ok",
+        "reason_code": "OK",
+    }
+    if rubric_flags:
+        ans_record["rubric_flags"] = sorted(set(rubric_flags))
 
     return ans_record, scheme_dict
 
@@ -2147,7 +2302,30 @@ def generate_paper_by_slots(
     seen_questions: list[str] = list(existing_questions or [])
     completed_questions_by_slot: dict[int, str] = {}
 
-    def _process_single_slot(slot_idx: int, slot: dict[str, Any]) -> dict[str, Any]:
+    def _commit_slot_state(rec: dict[str, Any]) -> None:
+        """Record an accepted slot's chunk, page, and question into shared state."""
+        cid = rec.get("chunk_id")
+        alt_grp = rec.get("alternative_group")
+        s_unit = rec.get("unit")
+        page_no = rec.get("page")
+        q_txt = rec.get("question", "")
+        with group_lock:
+            if cid:
+                if alt_grp:
+                    used_chunks_per_group.setdefault(alt_grp, set()).add(cid)
+                if s_unit is not None:
+                    used_chunks_per_unit.setdefault(s_unit, set()).add(cid)
+            if page_no:
+                if alt_grp:
+                    used_pages_per_unit_group.setdefault((s_unit, alt_grp), set()).add(page_no)
+                used_source_pages.add(page_no)
+        if q_txt:
+            with seen_lock:
+                seen_questions.append(q_txt)
+                if s_unit is not None:
+                    seen_questions_in_unit.setdefault(s_unit, []).append(q_txt)
+
+    def _process_single_slot(slot_idx: int, slot: dict[str, Any], use_shared_state: bool = True) -> dict[str, Any]:
         start_time = time.time()
         slot_rng = random.Random(seed + slot_idx * 1000 if seed is not None else None)
         slot_unit = slot.get("unit")
@@ -2361,11 +2539,14 @@ def generate_paper_by_slots(
                         if disjoint_cands:
                             pool = disjoint_cands[:pool_size]
 
+        pool_pages = {c.get("page_start") for c in pool if c.get("page_start") is not None}
+
         # Prioritize unused pages across the entire paper (PART E)
-        with group_lock:
-            unused_page_pool = [c for c in pool if c.get("page_start") not in used_source_pages]
-            if unused_page_pool:
-                pool = unused_page_pool
+        if use_shared_state:
+            with group_lock:
+                unused_page_pool = [c for c in pool if c.get("page_start") not in used_source_pages]
+                if unused_page_pool:
+                    pool = unused_page_pool
 
         slot_rng.shuffle(pool)
         slot_kd = slot.get("knowledge_dimension") or slot.get("kd") or "Conceptual"
@@ -2408,8 +2589,11 @@ def generate_paper_by_slots(
                 c_val = code_i.value if hasattr(code_i, "value") else str(code_i)
                 rec = {"valid": False, "reason": f"generation exception: {e}", "reason_code": c_val}
 
-            with seen_lock:
-                is_dup = is_duplicate(rec.get("question", ""), seen_questions) if rec.get("valid") else False
+            if use_shared_state:
+                with seen_lock:
+                    is_dup = is_duplicate(rec.get("question", ""), seen_questions) if rec.get("valid") else False
+            else:
+                is_dup = False
 
             if not rec.get("valid") or is_dup:
                 slot_rejected.append(rec)
@@ -2488,27 +2672,20 @@ def generate_paper_by_slots(
                         chunk_text=chunk.get("text", ""),
                     )
 
+            if ans_rec.get("rubric_flags"):
+                for rf in ans_rec["rubric_flags"]:
+                    if rf not in rec["review_flags"]:
+                        rec["review_flags"].append(rf)
+                    if rf not in rec.setdefault("qa_flags", []):
+                        rec["qa_flags"].append(rf)
             if ans_rec.get("ungrounded_sentences"):
                 rec["ungrounded_sentences"] = ans_rec["ungrounded_sentences"]
                 rec["needs_review"] = True
                 rec["review_flags"].append(f"ungrounded sentences in model answer ({len(ans_rec['ungrounded_sentences'])})")
+            sanitize_question_record(rec)
 
-            cid = chunk.get("chunk_id")
-            if cid:
-                with group_lock:
-                    if alt_group:
-                        used_chunks_per_group.setdefault(alt_group, set()).add(cid)
-                    if slot_unit is not None:
-                        used_chunks_per_unit.setdefault(slot_unit, set()).add(cid)
-                    if alt_group and chunk.get("page_start"):
-                        used_pages_per_unit_group.setdefault((slot_unit, alt_group), set()).add(chunk["page_start"])
-                    if chunk.get("page_start"):
-                        used_source_pages.add(chunk["page_start"])
-
-            with seen_lock:
-                seen_questions.append(rec["question"])
-                if slot_unit is not None:
-                    seen_questions_in_unit.setdefault(slot_unit, []).append(rec["question"])
+            if use_shared_state:
+                _commit_slot_state(rec)
 
             elapsed_time = round(time.time() - start_time, 2)
             rec["elapsed_time"] = elapsed_time
@@ -2522,6 +2699,7 @@ def generate_paper_by_slots(
                 "elapsed_time": elapsed_time,
                 "calls_used": slot_client.quality_calls,
                 "reason_code": None,
+                "pool_pages": pool_pages,
             }
 
         # Try a fresh chunk set outside candidate pool once more before falling back (only if budget allows)
@@ -2594,11 +2772,15 @@ def generate_paper_by_slots(
                                     answer=rec.get("answer", ""),
                                     chunk_text=fresh_chunk.get("text", ""),
                                 )
-                        with group_lock:
-                            if alt_group and fresh_chunk.get("page_start"):
-                                used_pages_per_unit_group.setdefault((slot_unit, alt_group), set()).add(fresh_chunk["page_start"])
-                            if fresh_chunk.get("page_start"):
-                                used_source_pages.add(fresh_chunk["page_start"])
+                        if ans_rec.get("rubric_flags"):
+                            for rf in ans_rec["rubric_flags"]:
+                                if rf not in rec["review_flags"]:
+                                    rec["review_flags"].append(rf)
+                                if rf not in rec.setdefault("qa_flags", []):
+                                    rec["qa_flags"].append(rf)
+                        sanitize_question_record(rec)
+                        if use_shared_state:
+                            _commit_slot_state(rec)
                         elapsed_time = round(time.time() - start_time, 2)
                         rec["elapsed_time"] = elapsed_time
                         rec["calls_used"] = slot_client.quality_calls
@@ -2611,6 +2793,7 @@ def generate_paper_by_slots(
                             "elapsed_time": elapsed_time,
                             "calls_used": slot_client.quality_calls,
                             "reason_code": None,
+                            "pool_pages": pool_pages,
                         }
             except SlotBudgetExceededError:
                 slot_rejected.append({"valid": False, "reason": f"Slot call budget of {slot_budget} calls exceeded", "reason_code": "BUDGET_EXCEEDED"})
@@ -2698,11 +2881,73 @@ def generate_paper_by_slots(
                             if q_rec.get("unit") is not None:
                                 used_chunks_per_unit.setdefault(q_rec["unit"], set()).add(q_rec["chunk_id"])
 
+    def _build_exception_slot_result(idx: int, ex: Exception) -> dict[str, Any]:
+        reason_code, specific_reason, hint = classify_exception_to_reason_code(ex)
+        slot_i = slots[idx]
+        slot_id = slot_i.get("id") or slot_i.get("label") or f"Q{idx + 1:03d}"
+        log_slot_attempt(slot_id, 0, "failed", reason_code=reason_code, exception_msg=str(ex))
+        slot_kd = normalize_knowledge_dimension(
+            slot_i.get("knowledge_dimension") or slot_i.get("kd")
+        )
+        placeholder_q = {
+            "question": f"[NEEDS REVIEW: {specific_reason}]",
+            "answer": f"[NEEDS REVIEW: {hint}]",
+            "valid": False,
+            "needs_review": True,
+            "review_reason": f"needs review [{reason_code}]: {specific_reason}",
+            "reason_code": reason_code,
+            "reason": specific_reason,
+            "hint": hint,
+            "review_flags": [f"generation_failed: {reason_code}"],
+            "marks": slot_i.get("marks", 0),
+            "unit": slot_i.get("unit"),
+            "co": slot_i.get("co", "CO1"),
+            "bloom": slot_i.get("level") or slot_i.get("bloom", "L2"),
+            "level": slot_i.get("level") or slot_i.get("bloom", "L2"),
+            "bt_level": slot_i.get("bt_level") or slot_i.get("level") or "L2",
+            "knowledge_dimension": slot_kd,
+            "kd": slot_kd,
+            "id": slot_id,
+            "question_no": slot_i.get("question_no"),
+            "sub_index": slot_i.get("sub_index"),
+            "alternative_group": slot_i.get("alternative_group", ""),
+            "book_id": "",
+            "book_title": "",
+            "display_label": "",
+            "chapter": "",
+            "page": "",
+            "marking_scheme": build_fallback_scheme(
+                question=f"Placeholder for Unit {slot_i.get('unit')}",
+                level=slot_i.get("level", "L2"),
+                marks=slot_i.get("marks", 5),
+                answer=specific_reason,
+            ),
+            "elapsed_time": 0.0,
+            "calls_used": 0,
+        }
+        slot_copy = dict(slot_i)
+        slot_copy["reason_code"] = reason_code
+        slot_copy["reason"] = specific_reason
+        slot_copy["hint"] = hint
+        slot_copy["elapsed_time"] = 0.0
+        slot_copy["calls_used"] = 0
+        return {
+            "status": "placeholder" if keep_placeholders else "unfilled",
+            "question": placeholder_q,
+            "slot": slot_copy,
+            "rejected": [{"valid": False, "reason": str(ex), "reason_code": reason_code}],
+            "slot_idx": idx,
+            "elapsed_time": 0.0,
+            "calls_used": 0,
+            "reason_code": reason_code,
+        }
+
     def _on_slot_done(idx: int, res: dict[str, Any]) -> None:
-        results_by_index[idx] = res
+        clean_res = {k: v for k, v in res.items() if k != "pool_pages"}
+        results_by_index[idx] = clean_res
         if session_id:
             with checkpoint_lock:
-                completed_slots_checkpoint[idx] = res
+                completed_slots_checkpoint[idx] = clean_res
                 save_generation_checkpoint(
                     session_id=session_id,
                     completed_slots=completed_slots_checkpoint,
@@ -2711,7 +2956,7 @@ def generate_paper_by_slots(
                 )
         if on_progress:
             try:
-                on_progress(res.get("question") or res.get("slot") or slots[idx])
+                on_progress(clean_res.get("question") or clean_res.get("slot") or slots[idx])
             except Exception:
                 pass
 
@@ -2724,7 +2969,7 @@ def generate_paper_by_slots(
                     except Exception:
                         pass
                 continue
-            res = _process_single_slot(idx, slot)
+            res = _process_single_slot(idx, slot, use_shared_state=True)
             _on_slot_done(idx, res)
     else:
         slots_to_run = [(idx, slot) for idx, slot in enumerate(slots) if results_by_index[idx] is None]
@@ -2735,78 +2980,50 @@ def generate_paper_by_slots(
                         on_progress(results_by_index[idx].get("question") or slots[idx])
                     except Exception:
                         pass
-        if slots_to_run:
+        if slots_to_run and seed is not None:
+            # Phase A: execute slots concurrently without reading/mutating racy shared state
+            phase_a: dict[int, dict[str, Any]] = {}
             with concurrent.futures.ThreadPoolExecutor(max_workers=num_workers) as executor:
                 future_to_idx = {
-                    executor.submit(_process_single_slot, idx, slot): idx
+                    executor.submit(_process_single_slot, idx, slot, False): idx
+                    for idx, slot in slots_to_run
+                }
+                for future in concurrent.futures.as_completed(future_to_idx):
+                    idx = future_to_idx[future]
+                    try:
+                        phase_a[idx] = future.result()
+                    except Exception as ex:
+                        phase_a[idx] = _build_exception_slot_result(idx, ex)
+
+            # Phase B: reconcile collisions in strict slot_idx order so seeded parallel == sequential
+            for idx, slot in slots_to_run:
+                res = phase_a[idx]
+                if res.get("status") == "ok":
+                    p_pages = res.get("pool_pages") or set()
+                    page_collision = bool(
+                        p_pages
+                        and (p_pages & used_source_pages)
+                        and any(p not in used_source_pages for p in p_pages)
+                    )
+                    dup_collision = is_duplicate(res["question"].get("question", ""), seen_questions)
+                    if page_collision or dup_collision:
+                        res = _process_single_slot(idx, slot, use_shared_state=True)
+                    else:
+                        _commit_slot_state(res["question"])
+                _on_slot_done(idx, res)
+        elif slots_to_run:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=num_workers) as executor:
+                future_to_idx = {
+                    executor.submit(_process_single_slot, idx, slot, True): idx
                     for idx, slot in slots_to_run
                 }
                 for future in concurrent.futures.as_completed(future_to_idx):
                     idx = future_to_idx[future]
                     try:
                         res = future.result()
-                        _on_slot_done(idx, res)
                     except Exception as ex:
-                        reason_code, specific_reason, hint = classify_exception_to_reason_code(ex)
-                        slot_i = slots[idx]
-                        slot_id = slot_i.get("id") or slot_i.get("label") or f"Q{idx + 1:03d}"
-                        log_slot_attempt(slot_id, 0, "failed", reason_code=reason_code, exception_msg=str(ex))
-                        slot_kd = normalize_knowledge_dimension(
-                            slot_i.get("knowledge_dimension") or slot_i.get("kd")
-                        )
-                        placeholder_q = {
-                            "question": f"[NEEDS REVIEW: {specific_reason}]",
-                            "answer": f"[NEEDS REVIEW: {hint}]",
-                            "valid": False,
-                            "needs_review": True,
-                            "review_reason": f"needs review [{reason_code}]: {specific_reason}",
-                            "reason_code": reason_code,
-                            "reason": specific_reason,
-                            "hint": hint,
-                            "review_flags": [f"generation_failed: {reason_code}"],
-                            "marks": slot_i.get("marks", 0),
-                            "unit": slot_i.get("unit"),
-                            "co": slot_i.get("co", "CO1"),
-                            "bloom": slot_i.get("level") or slot_i.get("bloom", "L2"),
-                            "level": slot_i.get("level") or slot_i.get("bloom", "L2"),
-                            "bt_level": slot_i.get("bt_level") or slot_i.get("level") or "L2",
-                            "knowledge_dimension": slot_kd,
-                            "kd": slot_kd,
-                            "id": slot_id,
-                            "question_no": slot_i.get("question_no"),
-                            "sub_index": slot_i.get("sub_index"),
-                            "alternative_group": slot_i.get("alternative_group", ""),
-                            "book_id": "",
-                            "book_title": "",
-                            "display_label": "",
-                            "chapter": "",
-                            "page": "",
-                            "marking_scheme": build_fallback_scheme(
-                                question=f"Placeholder for Unit {slot_i.get('unit')}",
-                                level=slot_i.get("level", "L2"),
-                                marks=slot_i.get("marks", 5),
-                                answer=specific_reason,
-                            ),
-                            "elapsed_time": 0.0,
-                            "calls_used": 0,
-                        }
-                        slot_copy = dict(slot_i)
-                        slot_copy["reason_code"] = reason_code
-                        slot_copy["reason"] = specific_reason
-                        slot_copy["hint"] = hint
-                        slot_copy["elapsed_time"] = 0.0
-                        slot_copy["calls_used"] = 0
-                        res = {
-                            "status": "placeholder" if keep_placeholders else "unfilled",
-                            "question": placeholder_q,
-                            "slot": slot_copy,
-                            "rejected": [{"valid": False, "reason": str(ex), "reason_code": reason_code}],
-                            "slot_idx": idx,
-                            "elapsed_time": 0.0,
-                            "calls_used": 0,
-                            "reason_code": reason_code,
-                        }
-                        _on_slot_done(idx, res)
+                        res = _build_exception_slot_result(idx, ex)
+                    _on_slot_done(idx, res)
 
     questions = []
     rejected = []
@@ -2893,7 +3110,7 @@ def generate_paper_by_slots(
             except Exception as ex:
                 code_i, _, _ = classify_exception_to_reason_code(ex)
                 c_val = code_i.value if hasattr(code_i, "value") else str(code_i)
-                slot_rejected.append({"valid": False, "reason": f"fresh chunk exception: {ex}", "reason_code": c_val})
+                rejected.append({"valid": False, "reason": f"grounding check exception: {ex}", "reason_code": c_val})
 
         # 3. Cross-slot consistency contradiction check (Problem 2.3)
         contradictions = check_cross_slot_contradictions(questions, embedder)
@@ -2920,7 +3137,7 @@ def generate_paper_by_slots(
             if q_idx < len(questions):
                 questions[q_idx].setdefault("review_flags", []).append(inc_msg)
 
-        # 6. OR twin answer depth parity check (PART D)
+        # 6. OR twin answer & rubric criteria depth parity check (PART D & Stage 2)
         depth_disparities = check_or_twin_answer_depth_parity(questions)
         for orig_i, orig_j, d_msg in depth_disparities:
             if orig_i < len(questions):
@@ -2929,6 +3146,23 @@ def generate_paper_by_slots(
             if orig_j < len(questions):
                 questions[orig_j]["needs_review"] = True
                 questions[orig_j].setdefault("review_flags", []).append(d_msg)
+
+        for idx_i in range(len(questions)):
+            for idx_j in range(idx_i + 1, len(questions)):
+                qi, qj = questions[idx_i], questions[idx_j]
+                if (
+                    qi.get("unit") is not None
+                    and qi.get("unit") == qj.get("unit")
+                    and qi.get("marks") == qj.get("marks")
+                    and qi.get("alternative_group")
+                    and qi.get("alternative_group") != qj.get("alternative_group")
+                ):
+                    ok_p, p_msg = check_or_twin_depth_parity(qi, qj)
+                    if not ok_p and p_msg:
+                        qi["needs_review"] = True
+                        qj["needs_review"] = True
+                        qi.setdefault("review_flags", []).append(p_msg)
+                        qj.setdefault("review_flags", []).append(p_msg)
 
         # 7. Hallucination guard: command/flag/tool token extraction check (PART E)
         chunk_map = {c.get("chunk_id"): c.get("text", "") for c in usable if c.get("chunk_id")}
@@ -2954,7 +3188,7 @@ def generate_paper_by_slots(
                 q["needs_review"] = True
                 q.setdefault("review_flags", []).append(f"OUTDATED: {', '.join(outdated)}")
 
-        # 9. Paper-wide source page dedupe check (PART E)
+        # 9. Paper-wide source page dedupe check (PART E & Stage 3)
         seen_paper_pages: dict[int, int] = {}
         for idx, q in enumerate(questions):
             p = q.get("page")
@@ -2966,8 +3200,15 @@ def generate_paper_by_slots(
                     flag = "DUPLICATE: OR twins share source page" if is_or else "DUPLICATE: shared source page"
                     q["needs_review"] = True
                     q.setdefault("review_flags", []).append(f"{flag} {p} with {q_orig.get('id', 'earlier question')}")
+                    if "DUPLICATE_SOURCE" not in q.setdefault("qa_flags", []):
+                        q["qa_flags"].append("DUPLICATE_SOURCE")
                 else:
                     seen_paper_pages[p] = idx
+
+        # Final deterministic sanitization pass on all generated records
+        for q in questions:
+            if not q.get("question", "").startswith("[NEEDS REVIEW"):
+                sanitize_question_record(q)
 
         # 10. Figure retrieval & scheme attachment
         chunk_dict_map = {c.get("chunk_id"): c for c in usable if isinstance(c, dict) and c.get("chunk_id")}

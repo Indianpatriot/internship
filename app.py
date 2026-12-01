@@ -52,6 +52,8 @@ from ingestion.library import (
     list_chapters,
     validate_unit_sources,
 )
+
+from retrieval.sources import select_chunks_for_unit
 from retrieval.co_mapper import score_chunks_against_outcomes, _m
 from retrieval.llm_mapper import auto_map_units_with_llm
 from scheme import parse_scheme, parse_scheme_text
@@ -162,11 +164,13 @@ def get_cached_docx_paper(
     profile="faculty",
     exam_type="SEE",
     semester="",
+    date_str="",
     include_qa_flags=None,
     include_marking_scheme=True,
     include_reasons=True,
     include_figures=True,
     department_name=None,
+    is_draft=False,
 ):
     outcomes_map = dict(outcomes_tuple) if outcomes_tuple else {}
     return create_docx_exam_paper(
@@ -187,8 +191,10 @@ def get_cached_docx_paper(
         profile=profile,
         exam_type=exam_type,
         semester=semester,
+        date_str=date_str,
         include_qa_flags=include_qa_flags,
         include_figures=include_figures,
+        is_draft=is_draft,
     )
 
 
@@ -206,11 +212,13 @@ def get_cached_pdf_paper(
     profile="faculty",
     exam_type="SEE",
     semester="",
+    date_str="",
     include_qa_flags=None,
     include_marking_scheme=True,
     include_reasons=True,
     include_figures=True,
     department_name=None,
+    is_draft=False,
 ):
     outcomes_map = dict(outcomes_tuple) if outcomes_tuple else {}
     return create_pdf_exam_paper(
@@ -231,8 +239,10 @@ def get_cached_pdf_paper(
         profile=profile,
         exam_type=exam_type,
         semester=semester,
+        date_str=date_str,
         include_qa_flags=include_qa_flags,
         include_figures=include_figures,
+        is_draft=is_draft,
     )
 
 
@@ -301,6 +311,15 @@ if "department_name" not in st.session_state:
 
 if "subject_code" not in st.session_state:
     st.session_state.subject_code = "CS-302"
+
+if "semester" not in st.session_state:
+    st.session_state.semester = ""
+
+if "exam_date" not in st.session_state:
+    st.session_state.exam_date = ""
+
+if "course_title" not in st.session_state:
+    st.session_state.course_title = "Course Assessment"
 
 if "scheme" not in st.session_state:
     st.session_state.scheme = None
@@ -382,6 +401,25 @@ with st.sidebar:
         "Subject Code",
         value=st.session_state.subject_code,
         help="Course or subject code (e.g., CS-302).",
+    )
+    prev_course = st.session_state.course_title
+    entered_course = st.text_input(
+        "Course Name",
+        value=st.session_state.course_title,
+        help="Course name printed on paper headers (never concatenated textbook names).",
+    )
+    if entered_course != prev_course:
+        st.session_state.course_title = entered_course
+        st.session_state._course_title_is_auto = False
+    st.session_state.semester = st.text_input(
+        "Semester (optional)",
+        value=st.session_state.semester,
+        help="e.g., IV Semester MCA",
+    )
+    st.session_state.exam_date = st.text_input(
+        "Exam Date (optional)",
+        value=st.session_state.exam_date,
+        help="Optional examination date for the header.",
     )
 
     st.divider()
@@ -1141,15 +1179,16 @@ if uploaded_pdfs:
     raw_chunks = library.get("chunks", [])
     books = library.get("books", {})
 
+    from export_utils import clean_course_title
     from ingestion.library import display_name
     if "course_title" not in st.session_state or getattr(st.session_state, "_course_title_is_auto", True):
         if len(uploaded_pdfs) == 1:
             single_binfo = list(books.values())[0] if books else None
             title_cand = single_binfo.get("title", titles[0]) if single_binfo else titles[0]
-            st.session_state.course_title = display_name(title_cand)
+            st.session_state.course_title = clean_course_title(display_name(title_cand))
         else:
             book_titles = [display_name(binfo, order=i + 1) for i, binfo in enumerate(books.values())]
-            st.session_state.course_title = " & ".join([b for b in book_titles if b])
+            st.session_state.course_title = clean_course_title(" & ".join([b for b in book_titles if b]))
         st.session_state._course_title_is_auto = True
 
     st.markdown(f"##### 📚 Uploaded Textbooks ({len(books)})")
@@ -1889,33 +1928,69 @@ if st.session_state.results:
         outcomes_tuple = tuple(sorted(outcomes_map.items()))
         chaps_tuple = tuple(covered_chaps) if covered_chaps else None
 
-        # Student Copy (Clean, Exam-Ready, no sources, no solutions)
-        student_docx = get_cached_docx_paper(
-            questions_data=questions,
-            course_name=course_title,
-            subject_code=st.session_state.subject_code,
-            outcomes_tuple=outcomes_tuple,
-            institution_name=st.session_state.institution_name,
-            department_name=st.session_state.department_name,
-            covered_chaps_tuple=chaps_tuple,
-            include_answers=False,
-            include_totals=False,
-            totals_summary_data=totals_summary,
-            profile="student",
-        )
-        student_pdf = get_cached_pdf_paper(
-            questions_data=questions,
-            course_name=course_title,
-            subject_code=st.session_state.subject_code,
-            outcomes_tuple=outcomes_tuple,
-            institution_name=st.session_state.institution_name,
-            department_name=st.session_state.department_name,
-            covered_chaps_tuple=chaps_tuple,
-            include_answers=False,
-            include_totals=False,
-            totals_summary_data=totals_summary,
-            profile="student",
-        )
+        unresolved_slots = [
+            q for q in questions
+            if q.get("needs_review")
+            or q.get("valid") is False
+            or "[NEEDS REVIEW" in str(q.get("question", "")).upper()
+            or any(
+                str(f).upper().startswith(("CROSS(", "GENERATION_FAILED", "AUTO_SCHEME", "BLOCKING"))
+                for f in (list(q.get("qa_flags") or []) + list(q.get("review_flags") or []))
+            )
+        ]
+        has_blocking_issues = bool(unresolved_slots)
+        export_draft_anyway = False
+        if has_blocking_issues:
+            slot_list_str = ", ".join(str(q.get("id") or q.get("question_no") or "?") for q in unresolved_slots)
+            st.warning(
+                f"⚠️ **Student Export Gated**: {len(unresolved_slots)} slot(s) contain unresolved placeholders or blocking QA flags (`{slot_list_str}`). "
+                "Regenerate them before final Student Copy export, or tick the option below to export a watermarked DRAFT."
+            )
+            export_draft_anyway = st.checkbox(
+                "Export draft anyway (adds DRAFT watermark, unresolved slots cover list, and hides [NEEDS REVIEW] stems)",
+                value=False,
+                key="confirm_export_incomplete",
+            )
+
+        can_download_student = (not has_blocking_issues) or export_draft_anyway
+        is_student_draft = bool(has_blocking_issues and export_draft_anyway)
+
+        # Student Copy (Clean, Exam-Ready, gated if unresolved unless explicit DRAFT)
+        student_docx = b""
+        student_pdf = b""
+        if can_download_student:
+            student_docx = get_cached_docx_paper(
+                questions_data=questions,
+                course_name=course_title,
+                subject_code=st.session_state.subject_code,
+                outcomes_tuple=outcomes_tuple,
+                institution_name=st.session_state.institution_name,
+                department_name=st.session_state.department_name,
+                covered_chaps_tuple=chaps_tuple,
+                include_answers=False,
+                include_totals=False,
+                totals_summary_data=totals_summary,
+                profile="student",
+                semester=getattr(st.session_state, "semester", ""),
+                date_str=getattr(st.session_state, "exam_date", ""),
+                is_draft=is_student_draft,
+            )
+            student_pdf = get_cached_pdf_paper(
+                questions_data=questions,
+                course_name=course_title,
+                subject_code=st.session_state.subject_code,
+                outcomes_tuple=outcomes_tuple,
+                institution_name=st.session_state.institution_name,
+                department_name=st.session_state.department_name,
+                covered_chaps_tuple=chaps_tuple,
+                include_answers=False,
+                include_totals=False,
+                totals_summary_data=totals_summary,
+                profile="student",
+                semester=getattr(st.session_state, "semester", ""),
+                date_str=getattr(st.session_state, "exam_date", ""),
+                is_draft=is_student_draft,
+            )
 
         # Faculty Copy (Includes solutions, sources, QA flags, KD/CO/BT totals)
         faculty_docx = get_cached_docx_paper(
@@ -1933,6 +2008,8 @@ if st.session_state.results:
             include_figures=include_figures,
             totals_summary_data=totals_summary,
             profile="faculty",
+            semester=getattr(st.session_state, "semester", ""),
+            date_str=getattr(st.session_state, "exam_date", ""),
             include_qa_flags=True,
         )
         faculty_pdf = get_cached_pdf_paper(
@@ -1950,24 +2027,11 @@ if st.session_state.results:
             include_figures=include_figures,
             totals_summary_data=totals_summary,
             profile="faculty",
+            semester=getattr(st.session_state, "semester", ""),
+            date_str=getattr(st.session_state, "exam_date", ""),
             include_qa_flags=True,
         )
         csv_data = df.to_csv(index=False).encode("utf-8")
-
-        has_placeholders = any(
-            q.get("needs_review") or str(q.get("question", "")).startswith("[NEEDS REVIEW")
-            for q in questions
-        )
-        can_download = True
-        if has_placeholders:
-            st.warning("⚠️ **Warning**: This paper contains incomplete placeholder slots marked for review. Please review or regenerate them before exporting.")
-            can_download = st.checkbox(
-                "I acknowledge some slots are placeholders and wish to export anyway",
-                value=False,
-                key="confirm_export_incomplete",
-            )
-            if not can_download:
-                st.info("ℹ️ Check the box above to enable downloading this paper.")
 
         tab_student, tab_faculty = st.tabs([
             "🎓 Student Copy (Exam-Ready)",
@@ -1976,26 +2040,28 @@ if st.session_state.results:
 
         with tab_student:
             st.info("📌 **Student Copy:** Formal university exam layout with USN roll-number boxes, course code, time & marks instructions. Syllabus dump, source citations, answers, and internal analytics are omitted.")
+            if not can_download_student:
+                st.error("Student downloads are blocked until unresolved slots are fixed or 'Export draft anyway' is checked above.")
             col_s_docx, col_s_pdf = st.columns(2)
             with col_s_docx:
                 st.download_button(
-                    label="📄 Download Student Paper (.docx)",
+                    label="📄 Download Draft Student Paper (.docx)" if is_student_draft else "📄 Download Student Paper (.docx)",
                     data=student_docx,
-                    file_name=f"{course_title.replace(' ', '_')}_Student_Exam_Paper.docx",
+                    file_name=f"{course_title.replace(' ', '_')}_Student_{'DRAFT_' if is_student_draft else ''}Exam_Paper.docx",
                     mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                     type="primary",
-                    disabled=not can_download,
+                    disabled=not can_download_student,
                     use_container_width=True,
                     key="dl_student_docx",
                 )
             with col_s_pdf:
                 st.download_button(
-                    label="📑 Download Student Paper (.pdf)",
+                    label="📑 Download Draft Student Paper (.pdf)" if is_student_draft else "📑 Download Student Paper (.pdf)",
                     data=student_pdf,
-                    file_name=f"{course_title.replace(' ', '_')}_Student_Exam_Paper.pdf",
+                    file_name=f"{course_title.replace(' ', '_')}_Student_{'DRAFT_' if is_student_draft else ''}Exam_Paper.pdf",
                     mime="application/pdf",
                     type="primary",
-                    disabled=not can_download,
+                    disabled=not can_download_student,
                     use_container_width=True,
                     key="dl_student_pdf",
                 )
@@ -2010,7 +2076,6 @@ if st.session_state.results:
                     file_name=f"{course_title.replace(' ', '_')}_Faculty_Master_Paper.docx",
                     mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                     type="primary",
-                    disabled=not can_download,
                     use_container_width=True,
                     key="dl_faculty_docx",
                 )
@@ -2021,7 +2086,6 @@ if st.session_state.results:
                     file_name=f"{course_title.replace(' ', '_')}_Faculty_Master_Paper.pdf",
                     mime="application/pdf",
                     type="primary",
-                    disabled=not can_download,
                     use_container_width=True,
                     key="dl_faculty_pdf",
                 )
@@ -2031,7 +2095,6 @@ if st.session_state.results:
                     data=csv_data,
                     file_name=f"{course_title.replace(' ', '_')}_Exam_Paper.csv",
                     mime="text/csv",
-                    disabled=not can_download,
                     use_container_width=True,
                     key="dl_faculty_csv",
                 )

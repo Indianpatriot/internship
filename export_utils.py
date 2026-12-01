@@ -7,6 +7,7 @@ Implements Paper Assembly & Export (Step 2 of UI and Export requirements):
 - Unit grouping (Unit 1, Unit 2, ... with choice questions)
 - Academic header formatting (University/Course, Duration, Max Marks, Covered Chapters)
 """
+import copy
 import io
 import os
 import re
@@ -40,6 +41,7 @@ from reportlab.platypus import (
 
 from ingestion.heading_detect import is_non_content_title
 from generation.diagram_fallback import is_figure_usable, resolve_diagram_guidance
+from generation.sanitizer import sanitize_all_output, sanitize_question_record
 
 
 HEX_PREFIX_RE = re.compile(r"^[0-9a-fA-F]{8,64}[_\s\-]+", re.I)
@@ -64,7 +66,7 @@ def clean_book_name(name: str) -> str:
 
 
 def clean_course_title(title: str) -> str:
-    """Clean course title or book concatenation for headers (e.g. 1_Docker_in_Practice_&_2_Kubernetes_in_Action)."""
+    """Clean course title or prevent 3+ concatenated textbook names in headers."""
     if not title:
         return "Course Assessment"
     s = str(title).strip()
@@ -76,7 +78,69 @@ def clean_course_title(title: str) -> str:
     s = re.sub(r"([&_\s]+)\(?\d+\)?[_\.\-\s]+", r"\1", s).strip()
     if "_" in s and " " not in s:
         s = s.replace("_", " ")
-    return re.sub(r"\s+", " ", s).strip()
+    s = re.sub(r"\s+", " ", s).strip()
+
+    # Collapse 3+ book titles joined with '&' so headers stay concise
+    parts = [p.strip() for p in s.split("&") if p.strip()]
+    if len(parts) >= 3:
+        s_low = s.lower()
+        if any(k in s_low for k in ("devops", "docker", "kubernetes")):
+            return "DevOps Engineering"
+        return parts[0]
+    return s
+
+
+def _int_to_roman(n: int) -> str:
+    val_map = [
+        (100, "C"), (90, "XC"), (50, "L"), (40, "XL"),
+        (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I"),
+    ]
+    res = []
+    rem = int(n)
+    for val, sym in val_map:
+        while rem >= val:
+            res.append(sym)
+            rem -= val
+    return "".join(res) or str(n)
+
+
+def compute_per_unit_marks(questions: list[dict[str, Any]]) -> str:
+    """Format attempted marks breakdown per unit (e.g. 'Unit I: 10 Marks | Unit II: 10 Marks')."""
+    if not questions:
+        return ""
+    by_unit: dict[Any, list[dict[str, Any]]] = {}
+    for q in questions:
+        u = q.get("unit")
+        if u is not None:
+            by_unit.setdefault(u, []).append(q)
+    if not by_unit:
+        return ""
+
+    parts = []
+    for u in sorted(by_unit.keys(), key=lambda x: (0, int(x)) if str(x).isdigit() else (1, str(x))):
+        u_qs = by_unit[u]
+        has_choice = any(q.get("alternative_group") for q in u_qs)
+        by_qno: dict[Any, int] = {}
+        for q in u_qs:
+            qno = q.get("question_no")
+            key = qno if qno is not None else id(q)
+            by_qno[key] = by_qno.get(key, 0) + int(q.get("marks") or 0)
+
+        if has_choice:
+            # Take primary alternative branch
+            first_alt = next((q.get("alternative_group") for q in u_qs if q.get("alternative_group")), None)
+            first_qno = next((q.get("question_no") for q in u_qs if q.get("alternative_group") == first_alt), None)
+            u_marks = by_qno.get(first_qno, sum(int(q.get("marks") or 0) for q in u_qs if q.get("alternative_group") == first_alt))
+        elif len(by_qno) >= 2 and len(set(by_qno.values())) == 1:
+            # Choice unit specified by twin question_nos without alternative_group metadata
+            first_key = next(iter(by_qno))
+            u_marks = by_qno[first_key]
+        else:
+            u_marks = sum(by_qno.values())
+
+        u_label = _int_to_roman(int(u)) if str(u).isdigit() else str(u)
+        parts.append(f"Unit {u_label}: {u_marks} Marks")
+    return " | ".join(parts)
 
 
 def soft_break_token(text: Any, insert_zwsp: bool = True) -> str:
@@ -217,7 +281,7 @@ def format_covered_chapters_compact(
     return "; ".join(f"{b}: {', '.join(chaps)}" for b, chaps in sorted(b_chaps.items()))
 
 
-def make_header_canvas_class(inst_name: str, dept_name: Optional[str] = None):
+def make_header_canvas_class(inst_name: str, dept_name: Optional[str] = None, is_draft: bool = False):
     """Factory to generate a ReportLab Canvas that renders institution header and footer on EVERY page."""
     class HeaderNumberedCanvas(canvas.Canvas):
         def __init__(self, *args, **kwargs):
@@ -238,6 +302,15 @@ def make_header_canvas_class(inst_name: str, dept_name: Optional[str] = None):
 
         def draw_page_decorations(self, total_pages):
             self.saveState()
+            if is_draft:
+                self.saveState()
+                self.setFont("Helvetica-Bold", 48)
+                self.setFillColor(colors.HexColor("#E2E8F0"))
+                self.translate(595.28 / 2.0, 841.89 / 2.0)
+                self.rotate(35)
+                self.drawCentredString(0, 0, "DRAFT")
+                self.restoreState()
+
             cx = 595.28 / 2.0
             hy = 841.89 - 18.0
             effective_inst = (inst_name or config.INSTITUTION_NAME).upper()
@@ -265,7 +338,8 @@ def make_header_canvas_class(inst_name: str, dept_name: Optional[str] = None):
             self.line(36.0, fy + 9.0, 595.28 - 36.0, fy + 9.0)
             self.setFont("Helvetica", 7.5)
             self.setFillColor(colors.HexColor("#64748B"))
-            self.drawString(36.0, fy, "Strictly Confidential — Examination Assessment")
+            footer_left = "DRAFT — NOT FOR DISTRIBUTION" if is_draft else "Strictly Confidential — Examination Assessment"
+            self.drawString(36.0, fy, footer_left)
             self.drawRightString(595.28 - 36.0, fy, f"Page {self._pageNumber} of {total_pages}")
             self.restoreState()
 
@@ -580,10 +654,57 @@ def extract_qa_flags_cell(q: dict[str, Any], compact: bool = False) -> str:
             if compact:
                 norm_flags.append(cleaned[:4])
             else:
-                norm_flags.append(cleaned[:16])
+                norm_flags.append(cleaned)
     seen = set()
     uniq = [x for x in norm_flags if x and not (x in seen or seen.add(x))]
     return ", ".join(uniq) if uniq else "-"
+
+
+def _is_blocking_student_slot(q: dict[str, Any]) -> bool:
+    """Return True if slot is an unresolved placeholder or carries a blocking review flag."""
+    q_txt = str(q.get("question", "")).upper()
+    a_txt = str(q.get("answer", "")).upper()
+    if q.get("needs_review") is True or q.get("valid") is False:
+        return True
+    if "[NEEDS REVIEW" in q_txt or "[NEEDS REVIEW" in a_txt:
+        return True
+    for fl in list(q.get("qa_flags") or []) + list(q.get("review_flags") or []):
+        f_up = str(fl).strip().upper()
+        if f_up.startswith(("CROSS(", "BLOCKING", "GENERATION_FAILED:", "UNRESOLVED")):
+            return True
+    return False
+
+
+def _prepare_export_questions(
+    questions: list[dict],
+    *,
+    is_student: bool,
+    is_draft: bool,
+) -> tuple[list[dict], list[str]]:
+    """Sanitize all question records and enforce Student export gate unless is_draft=True."""
+    prepared: list[dict] = []
+    unresolved_ids: list[str] = []
+
+    for idx, q in enumerate(questions):
+        qc = copy.deepcopy(q)
+        sanitize_question_record(qc)
+        if _is_blocking_student_slot(qc):
+            q_id = str(qc.get("id") or qc.get("question_no") or f"Slot {idx + 1}")
+            unresolved_ids.append(q_id)
+            if is_student:
+                if is_draft:
+                    qc["question"] = f"[Pending Faculty Review - Slot {q_id}]"
+                    qc["answer"] = ""
+                else:
+                    qc["question"] = f"[Pending Faculty Review - Slot {q_id}]"
+        prepared.append(qc)
+
+    if is_student and unresolved_ids and not is_draft:
+        raise ValueError(
+            f"Student export blocked: unresolved slots require review ({', '.join(unresolved_ids)}). "
+            "Fix or regenerate them, or pass is_draft=True to export a DRAFT copy."
+        )
+    return prepared, unresolved_ids
 
 
 def create_docx_exam_paper(
@@ -607,15 +728,20 @@ def create_docx_exam_paper(
     date_str: str = "",
     include_qa_flags: Optional[bool] = None,
     include_figures: bool = True,
+    is_draft: bool = False,
 ) -> bytes:
     """Generate a formatted Microsoft Word (.docx) exam question paper.
 
     Produces table layout with Revised Bloom's Taxonomy, OR choice formatting,
     optional itemized marking schemes, optional model answers, and optional cumulative totals tables.
     """
+    is_student = (str(profile).strip().lower() == "student")
+    questions, unresolved_ids = _prepare_export_questions(
+        questions, is_student=is_student, is_draft=is_draft
+    )
+
     doc = docx.Document()
 
-    is_student = (str(profile).strip().lower() == "student")
     if is_student:
         include_source = False
         include_answers = False
@@ -665,6 +791,17 @@ def create_docx_exam_paper(
     book_map = build_book_map(questions) if not is_student else {}
 
     if is_student:
+        if is_draft:
+            draft_p = doc.add_paragraph()
+            draft_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            unres_list = ", ".join(unresolved_ids) if unresolved_ids else "flagged slots"
+            dr = draft_p.add_run(
+                f"⚠️ DRAFT COPY — NOT FOR FINAL EXAMINATION DISTRIBUTION\n"
+                f"Unresolved Slots Requiring Review: {unres_list}"
+            )
+            dr.bold = True
+            dr.font.size = Pt(10)
+            dr.font.color.rgb = RGBColor(0xDC, 0x26, 0x26)
         usn_p = doc.add_paragraph()
         usn_r = usn_p.add_run("USN:   [   ][   ][   ][   ][   ][   ][   ][   ][   ][   ]\n")
         usn_r.font.name = "Courier New"
@@ -717,7 +854,8 @@ def create_docx_exam_paper(
     set_docx_table_fixed_layout(meta_table, meta_col_widths)
 
     meta_cells = meta_table.rows[0].cells
-    meta_cells[0].text = f"Time Allowed: {time_str}"
+    date_part = f"Date: {date_str} | " if date_str else ""
+    meta_cells[0].text = f"{date_part}Time Allowed: {time_str}"
     sem_str = f"Semester: {semester}" if semester else q_count_text
     meta_cells[1].text = sem_str
     meta_cells[1].paragraphs[0].alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -730,9 +868,21 @@ def create_docx_exam_paper(
                 r.bold = True
                 r.font.size = Pt(9.5)
 
+    per_unit_str = compute_per_unit_marks(questions)
+    if per_unit_str:
+        pu_p = doc.add_paragraph()
+        pu_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        pu_r = pu_p.add_run(f"Per-Unit Marks Allocation: {per_unit_str}")
+        pu_r.font.size = Pt(8.5)
+        pu_r.font.color.rgb = RGBColor(0x47, 0x55, 0x69)
+
     doc.add_paragraph("―" * 58).alignment = WD_ALIGN_PARAGRAPH.CENTER
 
     # 2. Instructions to Candidates
+    has_source = include_source and any(q.get("chapter") or q.get("page_start") or q.get("page") for q in questions)
+    has_kd = include_knowledge_dim and any(q.get("knowledge_dimension") or q.get("kd") for q in questions)
+    has_qa = bool(include_qa_flags)
+
     inst_p = doc.add_paragraph()
     inst_r1 = inst_p.add_run("Instructions to Candidates:\n")
     inst_r1.bold = True
@@ -743,9 +893,14 @@ def create_docx_exam_paper(
         if has_choices
         else "Answer all questions."
     )
+    cols_desc = (
+        "Marks, Cognitive Bloom's Level (BT), Knowledge Dimension (KD), and Course Outcome (CO)"
+        if has_kd
+        else "Marks, Cognitive Bloom's Level (BT), and Course Outcome (CO)"
+    )
     inst_r2 = inst_p.add_run(
         f"1. {inst_choice_text}\n"
-        "2. Figures indicate allocated Marks, Cognitive Bloom's Level (BT), Knowledge Dimension (KD), and Course Outcome (CO).\n"
+        f"2. Figures indicate allocated {cols_desc}.\n"
         "3. Read each question carefully before attempting."
     )
     inst_r2.font.size = Pt(9.5)
@@ -753,9 +908,6 @@ def create_docx_exam_paper(
     doc.add_paragraph("")
 
     # 3. Main Question Table
-    has_source = include_source and any(q.get("chapter") or q.get("page_start") or q.get("page") for q in questions)
-    has_kd = include_knowledge_dim and any(q.get("knowledge_dimension") or q.get("kd") for q in questions)
-    has_qa = bool(include_qa_flags)
 
     if is_student:
         headers = ["Q.No", "Question Text", "Marks", "BT", "CO"]
@@ -1041,14 +1193,18 @@ def create_docx_exam_paper(
                     except (ValueError, TypeError):
                         pass
 
-                    exp_text = str(crit.get("expected", ""))
+                    raw_exp = str(crit.get("expected", ""))
+                    if len(raw_exp) > 120:
+                        raw_exp = raw_exp[:117].rstrip() + "..."
                     alts = crit.get("alternatives")
                     if alts and isinstance(alts, list) and len(alts) > 0:
-                        exp_text += "\n― OR ―\n" + "\n".join(f"• {a}" for a in alts)
-
-                    # Cap rubric expected text to ~120 characters
-                    if len(exp_text) > 120:
-                        exp_text = exp_text[:117].rstrip() + "..."
+                        clean_alts = [
+                            (str(a)[:97].rstrip() + "..." if len(str(a)) > 100 else str(a))
+                            for a in alts
+                        ]
+                        exp_text = raw_exp + "\n― OR ―\n" + "\n".join(f"• {a}" for a in clean_alts)
+                    else:
+                        exp_text = raw_exp
 
                     reason_text = str(crit.get("reason", ""))
                     if include_reasons and len(reason_text) > 100:
@@ -1357,12 +1513,18 @@ def create_pdf_exam_paper(
     date_str: str = "",
     include_qa_flags: Optional[bool] = None,
     include_figures: bool = True,
+    is_draft: bool = False,
 ) -> bytes:
     """Generate a formatted PDF exam question paper using ReportLab.
 
     Produces table layout with Revised Bloom's Taxonomy, OR choice formatting,
     optional itemized marking schemes, optional model answers, and optional cumulative totals tables.
     """
+    is_student = (str(profile).strip().lower() == "student")
+    questions, unresolved_ids = _prepare_export_questions(
+        questions, is_student=is_student, is_draft=is_draft
+    )
+
     buf = io.BytesIO()
     doc = SimpleDocTemplate(
         buf,
@@ -1374,7 +1536,6 @@ def create_pdf_exam_paper(
     )
     styles = getSampleStyleSheet()
 
-    is_student = (str(profile).strip().lower() == "student")
     if is_student:
         include_source = False
         include_answers = False
@@ -1534,6 +1695,27 @@ def create_pdf_exam_paper(
     book_map = build_book_map(questions) if not is_student else {}
 
     elements = []
+    if is_student and is_draft:
+        draft_style = ParagraphStyle(
+            "DraftBanner",
+            parent=styles["Normal"],
+            fontSize=9.5,
+            leading=13,
+            alignment=1,
+            textColor=colors.HexColor("#DC2626"),
+            fontName="Helvetica-Bold",
+        )
+        unres_list = ", ".join(unresolved_ids) if unresolved_ids else "flagged slots"
+        elements.append(
+            Paragraph(
+                safe_xml_text(
+                    f"DRAFT COPY — NOT FOR FINAL EXAMINATION DISTRIBUTION\n"
+                    f"Unresolved Slots Requiring Review: {unres_list}"
+                ),
+                draft_style,
+            )
+        )
+        elements.append(Spacer(1, 6))
     if is_student:
         usn_data = [[Paragraph("<b>USN:</b>", q_bold_cell)] + [Paragraph("", q_cell_style) for _ in range(10)]]
         usn_table = Table(usn_data, colWidths=[35] + [16 for _ in range(10)], rowHeights=[16], hAlign="LEFT")
@@ -1565,11 +1747,12 @@ def create_pdf_exam_paper(
     time_str = "1.5 Hours" if total_marks <= 30 else ("2 Hours" if total_marks <= 50 else "3 Hours")
 
     # Meta banner (colWidths sum to 523 pt)
+    date_part = f"Date: {date_str} | " if date_str else ""
     sem_str = f"Semester: {semester}" if semester else q_count_text
     meta_data = [
         [
-            Paragraph(f"<b>Time Allowed:</b> {time_str}", styles["Normal"]),
-            Paragraph(f"<b>{sem_str}</b>", styles["Normal"]),
+            Paragraph(f"<b>{safe_xml_text(date_part)}Time Allowed:</b> {time_str}", styles["Normal"]),
+            Paragraph(f"<b>{safe_xml_text(sem_str)}</b>", styles["Normal"]),
             Paragraph(f"<b>Max. Marks:</b> {total_marks}", styles["Normal"]),
         ]
     ]
@@ -1584,7 +1767,15 @@ def create_pdf_exam_paper(
         ])
     )
     elements.append(meta_table)
+    per_unit_str = compute_per_unit_marks(questions)
+    if per_unit_str:
+        elements.append(Spacer(1, 4))
+        elements.append(Paragraph(f"<b>Per-Unit Marks Allocation:</b> {safe_xml_text(per_unit_str)}", ch_style))
     elements.append(Spacer(1, 8))
+
+    has_source = include_source and any(q.get("chapter") or q.get("page_start") or q.get("page") for q in questions)
+    has_kd = include_knowledge_dim and any(q.get("knowledge_dimension") or q.get("kd") for q in questions)
+    has_qa = bool(include_qa_flags)
 
     # Instructions
     elements.append(Paragraph("<b>Instructions to Candidates:</b>", styles["Normal"]))
@@ -1594,19 +1785,20 @@ def create_pdf_exam_paper(
         if has_choices
         else "Answer all questions."
     )
+    cols_desc = (
+        "Marks, Cognitive Bloom's Level (BT), Knowledge Dimension (KD), and Course Outcome (CO)"
+        if has_kd
+        else "Marks, Cognitive Bloom's Level (BT), and Course Outcome (CO)"
+    )
     elements.append(
         Paragraph(
             f"1. {inst_choice_text}<br/>"
-            "2. Figures indicate allocated Marks, Cognitive Bloom's Level (BT), Knowledge Dimension (KD), and Course Outcome (CO).<br/>"
+            f"2. Figures indicate allocated {cols_desc}.<br/>"
             "3. Read each question carefully before attempting.",
             styles["Normal"],
         )
     )
     elements.append(Spacer(1, 10))
-
-    has_source = include_source and any(q.get("chapter") or q.get("page_start") or q.get("page") for q in questions)
-    has_kd = include_knowledge_dim and any(q.get("knowledge_dimension") or q.get("kd") for q in questions)
-    has_qa = bool(include_qa_flags)
 
     if is_student:
         table_headers = [
@@ -1820,20 +2012,22 @@ def create_pdf_exam_paper(
                     except (ValueError, TypeError):
                         pass
 
-                    exp_text = str(crit.get("expected", ""))
+                    raw_exp = str(crit.get("expected", ""))
+                    if len(raw_exp) > 120:
+                        raw_exp = raw_exp[:117].rstrip() + "..."
                     alts = crit.get("alternatives")
                     if alts and isinstance(alts, list) and len(alts) > 0:
+                        clean_alts = [
+                            (str(a)[:97].rstrip() + "..." if len(str(a)) > 100 else str(a))
+                            for a in alts
+                        ]
                         exp_text = (
-                            safe_xml_text(exp_text)
+                            safe_xml_text(raw_exp)
                             + "<br/><b>— OR —</b><br/>"
-                            + "<br/>".join(f"• {safe_xml_text(a)}" for a in alts)
+                            + "<br/>".join(f"• {safe_xml_text(a)}" for a in clean_alts)
                         )
                     else:
-                        exp_text = safe_xml_text(exp_text)
-
-                    # Cap rubric expected text to ~120 characters
-                    if len(exp_text) > 120:
-                        exp_text = exp_text[:117].rstrip() + "..."
+                        exp_text = safe_xml_text(raw_exp)
 
                     r_text = str(crit.get("reason", ""))
                     if include_reasons and len(r_text) > 100:
@@ -2036,8 +2230,14 @@ def create_pdf_exam_paper(
             ]))
             elements.append(t_kd)
 
-    doc.build(elements, canvasmaker=make_header_canvas_class(effective_inst, effective_dept))
-    return buf.getvalue()
+    doc.build(
+        elements,
+        canvasmaker=make_header_canvas_class(
+            effective_inst,
+            effective_dept,
+            is_draft=bool(is_student and is_draft),
+        ),
+    )
     return buf.getvalue()
 
 
