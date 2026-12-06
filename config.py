@@ -3,6 +3,15 @@ import os
 
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.1:8b")
+
+# Cloud / OpenAI-compatible API settings (optional online alternative to local Ollama)
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "").strip().lower()
+GROQ_API_URL = os.getenv("GROQ_API_URL", "https://api.groq.com/openai/v1/chat/completions")
+OPENAI_COMPAT_BASE_URL = os.getenv("OPENAI_COMPAT_BASE_URL", GROQ_API_URL)
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
+GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.1-8b-instant")
+CLOUD_API_TIMEOUT = int(os.getenv("CLOUD_API_TIMEOUT", "60"))
+CLOUD_API_WORKERS = int(os.getenv("CLOUD_API_WORKERS", "3"))
 TEMPERATURE = float(os.getenv("TEMPERATURE", "0.4"))
 LLM_TIMEOUT = int(os.getenv("LLM_TIMEOUT", "120"))
 OLLAMA_INACTIVITY_TIMEOUT = float(os.getenv("OLLAMA_INACTIVITY_TIMEOUT", "60.0"))

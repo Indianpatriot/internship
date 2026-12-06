@@ -44,6 +44,7 @@ from export_utils import clean_book_name, create_docx_exam_paper, create_pdf_exa
 from generation.diagram_fallback import is_figure_usable, resolve_diagram_guidance
 from generation.mock_client import MockClient
 from generation.ollama_client import OllamaClient
+from generation.openai_client import GroqClient, OpenAICompatibleClient
 from generation.generator import generate_paper_by_slots
 from ingestion.pipeline import ingest
 from ingestion.library import (
@@ -331,53 +332,146 @@ if "target_weights" not in st.session_state:
     }
 
 
+def _build_llm_client(
+    provider: str,
+    model_name: str,
+    groq_api_key: str = "",
+    api_base_url: str = "",
+):
+    """Instantiate the selected LLM client while keeping embeddings local."""
+    prov = (provider or "").lower()
+    if "mock" in prov:
+        return MockClient()
+    if "groq" in prov or "cloud" in prov or "openai" in prov:
+        url = (api_base_url or config.GROQ_API_URL).strip()
+        if url.rstrip("/") == config.GROQ_API_URL.rstrip("/"):
+            return GroqClient(model=model_name, api_key=groq_api_key or None, base_url=url)
+        return OpenAICompatibleClient(model=model_name, api_key=groq_api_key or None, base_url=url)
+    return OllamaClient(model=model_name)
+
+
 # -----------------------------------------------------------------------------
 # Sidebar: LLM Configuration & Exam Metadata
 # -----------------------------------------------------------------------------
 with st.sidebar:
     st.header("⚙️ Generator Settings")
-    st.caption("Configure generation mode and exam header details.")
+    st.caption("Configure LLM provider and exam header details. Embeddings always run locally.")
 
-    # Probe Ollama status to determine smart default
     probe_client = OllamaClient(model=config.OLLAMA_MODEL)
     ollama_online = probe_client.is_up()
 
-    use_mock = st.toggle(
-        "Use mock client",
-        value=not ollama_online,
-        help="Toggle between offline MockClient and local Ollama server.",
-    )
+    provider_options = ["Mock", "Ollama (Local)", "Groq (Cloud API)"]
+    env_prov = getattr(config, "LLM_PROVIDER", "")
+    if "groq" in env_prov or "openai" in env_prov or "cloud" in env_prov:
+        default_provider = "Groq (Cloud API)"
+    elif "ollama" in env_prov:
+        default_provider = "Ollama (Local)"
+    elif "mock" in env_prov:
+        default_provider = "Mock"
+    elif ollama_online:
+        default_provider = "Ollama (Local)"
+    elif getattr(config, "GROQ_API_KEY", ""):
+        default_provider = "Groq (Cloud API)"
+    else:
+        default_provider = "Mock"
 
-    model_presets = [
-        "llama3.2:3b (Recommended: fits 4 GB VRAM, 15-25 tok/s)",
-        "qwen2.5:3b-instruct (Fast 3B model, high quality)",
-        "llama3.1:8b (Default 8B: needs >6 GB VRAM for full GPU offload)",
-        "Custom...",
-    ]
-    default_idx = 2 if "8b" in config.OLLAMA_MODEL else (0 if "3.2" in config.OLLAMA_MODEL else 1)
-    selected_preset = st.selectbox(
-        "Model Selection",
-        options=model_presets,
-        index=default_idx,
-        help="Choose a model. For 4 GB VRAM GPUs, 3B models fit completely in VRAM and run 4-6x faster.",
+    llm_provider = st.radio(
+        "LLM Provider",
+        options=provider_options,
+        index=provider_options.index(default_provider),
+        help="Switch between Offline Mock, Local Ollama, or Cloud API (Groq / OpenAI-compatible). Embeddings stay local via BAAI/bge-small-en-v1.5.",
     )
-    if "Custom" in selected_preset:
-        model_name = st.text_input(
-            "Custom Model Name",
-            value=config.OLLAMA_MODEL,
-            help="Name of the model running on your local Ollama server.",
+    use_mock = (llm_provider == "Mock")
+    groq_api_key = st.session_state.get("groq_api_key", getattr(config, "GROQ_API_KEY", ""))
+    api_base_url = st.session_state.get("api_base_url", getattr(config, "OPENAI_COMPAT_BASE_URL", config.GROQ_API_URL))
+
+    if llm_provider == "Mock":
+        model_name = "mock"
+        st.warning("⚠️ **Mock Client Active**: Offline mode enabled. Questions generate instantaneously without calling an LLM.")
+    elif llm_provider == "Ollama (Local)":
+        model_presets = [
+            "llama3.2:3b (Recommended: fits 4 GB VRAM, 15-25 tok/s)",
+            "qwen2.5:3b-instruct (Fast 3B model, high quality)",
+            "llama3.1:8b (Default 8B: needs >6 GB VRAM for full GPU offload)",
+            "Custom...",
+        ]
+        default_idx = 2 if "8b" in config.OLLAMA_MODEL else (0 if "3.2" in config.OLLAMA_MODEL else 1)
+        selected_preset = st.selectbox(
+            "Local Ollama Model",
+            options=model_presets,
+            index=default_idx,
+            help="Choose a local Ollama model. For 4 GB VRAM GPUs, 3B models fit completely in VRAM.",
         )
-    else:
-        model_name = selected_preset.split()[0]
+        if "Custom" in selected_preset:
+            model_name = st.text_input(
+                "Custom Model Name",
+                value=config.OLLAMA_MODEL,
+                help="Name of the model running on your local Ollama server.",
+            )
+        else:
+            model_name = selected_preset.split()[0]
 
-    if use_mock:
-        st.warning("⚠️ **Mock Client Active**: Offline mode enabled. Questions generate instantaneously without Ollama.")
-    else:
         active_client = OllamaClient(model=model_name)
         if active_client.is_up():
             st.success(f"🟢 **Ollama Connected**: `{model_name}` ({config.OLLAMA_HOST})")
         else:
             st.error(f"🔴 Ollama server not reachable at `{config.OLLAMA_HOST}`. Start it with `ollama serve`.")
+    else:
+        groq_presets = [
+            "llama-3.1-8b-instant (Fast, high free-tier RPM/TPM)",
+            "llama-3.3-70b-versatile (High quality reasoning)",
+            "meta-llama/llama-4-scout-17b-16e-instruct (Fast multimodal text)",
+            "qwen/qwen3-32b (Strong structured JSON)",
+            "Custom...",
+        ]
+        def_g_idx = next(
+            (i for i, opt in enumerate(groq_presets) if opt.startswith(getattr(config, "GROQ_MODEL", "llama-3.1-8b-instant"))),
+            0,
+        )
+        selected_groq = st.selectbox(
+            "Cloud API Model",
+            options=groq_presets,
+            index=def_g_idx,
+            help="Select a Groq-hosted model or enter any OpenAI-compatible model ID.",
+        )
+        if "Custom" in selected_groq:
+            model_name = st.text_input(
+                "Custom API Model ID",
+                value=getattr(config, "GROQ_MODEL", "llama-3.1-8b-instant"),
+                help="Exact model ID accepted by the OpenAI-compatible endpoint.",
+            )
+        else:
+            model_name = selected_groq.split()[0]
+
+        groq_api_key = st.text_input(
+            "Groq / API Key",
+            value=groq_api_key,
+            type="password",
+            help="Reads GROQ_API_KEY env var by default. Never written to exported papers or disk checkpoints.",
+        )
+        st.session_state["groq_api_key"] = groq_api_key
+
+        with st.expander("OpenAI-Compatible Endpoint (Advanced)", expanded=False):
+            api_base_url = st.text_input(
+                "Chat Completions Endpoint URL",
+                value=api_base_url,
+                help="Defaults to Groq (https://api.groq.com/openai/v1/chat/completions).",
+            )
+            st.session_state["api_base_url"] = api_base_url
+
+        if not groq_api_key.strip():
+            st.warning("⚠️ Enter your Groq API key above (or set `GROQ_API_KEY`) to enable cloud generation.")
+        else:
+            active_client = _build_llm_client(
+                llm_provider,
+                model_name,
+                groq_api_key=groq_api_key,
+                api_base_url=api_base_url,
+            )
+            if active_client.is_up():
+                st.success(f"🟢 **Cloud API Ready**: `{model_name}`")
+            else:
+                st.error(f"🔴 Cloud API check failed for `{active_client.host}`. Verify API key and network access.")
 
     exclude_deprecated = st.checkbox(
         "Exclude deprecated topics",
@@ -430,8 +524,8 @@ with st.sidebar:
           L1 (Remember) → L6 (Create)
         - **Knowledge Dimension:**
           Factual, Conceptual, Procedural, Metacognitive
-        - **Model:** `BAAI/bge-small-en-v1.5`
-        - **Zero API Cost**
+        - **Local Embeddings:** `BAAI/bge-small-en-v1.5` (~130 MB, CPU / 4 GB VRAM)
+        - **Local & Free-Tier Compatible**
         """
     )
 
@@ -1311,7 +1405,12 @@ if uploaded_pdfs:
                     if not to_autofill:
                         st.info("All units are already mapped or manually assigned!")
                     else:
-                        client_to_use = MockClient() if use_mock else OllamaClient(model=model_name)
+                        client_to_use = _build_llm_client(
+                            llm_provider,
+                            model_name,
+                            groq_api_key=groq_api_key,
+                            api_base_url=api_base_url,
+                        )
                         unit_descs = [
                             obj for obj in _get_unit_descriptors(active_units, st.session_state.scheme, st.session_state.slots, st.session_state.outcomes)
                             if obj.get("unit") in to_autofill
@@ -1509,7 +1608,12 @@ if generate_clicked:
         st.error("No text chunks match your chapter/section selection.")
     else:
         if not use_mock:
-            probe_client = OllamaClient(model=model_name)
+            probe_client = _build_llm_client(
+                llm_provider,
+                model_name,
+                groq_api_key=groq_api_key,
+                api_base_url=api_base_url,
+            )
             preflight = probe_client.detailed_preflight_check(slot_count=len(st.session_state.slots))
             if not preflight["ok"]:
                 st.error(f"⚠️ **Preflight Check Failed [{preflight.get('reason_code', 'CONN_FAIL')}]:** {preflight['message']}")
@@ -1518,6 +1622,8 @@ if generate_clicked:
                 st.warning(f"⚠️ **Preflight Advisory:** {w}")
             if preflight.get("gpu_offload_pct") is not None:
                 st.info(f"📊 **GPU Offload:** {preflight['gpu_offload_pct']}% | **Token Speed:** ~{preflight.get('measured_tok_s', 0):.1f} tok/s | **Estimated Total:** ~{preflight.get('est_minutes', 0):.0f} min")
+            elif getattr(probe_client, "is_cloud_api", False):
+                st.info(f"☁️ {preflight.get('message', f'Cloud API ready ({model_name})')} | Local Embeddings: `{config.EMBEDDING_MODEL_NAME}`")
 
         with st.status("Executing Generation Pipeline...", expanded=True) as status_box:
             status_box.write(f"📄 Filtered to {len(filtered_chunks)} chunk(s) from selected chapter(s)...")
@@ -1534,10 +1640,12 @@ if generate_clicked:
             status_box.write(f"✓ Computed semantic embeddings for {len(outcomes_dict)} outcome(s) across selected chapters.")
 
             # 3. Client initialization
-            if use_mock:
-                client = MockClient()
-            else:
-                client = OllamaClient(model=model_name)
+            client = _build_llm_client(
+                llm_provider,
+                model_name,
+                groq_api_key=groq_api_key,
+                api_base_url=api_base_url,
+            )
 
             # 4. Generate by Slots (aligned with Revised Bloom's Taxonomy)
             status_box.write("✍️ Generating questions matching Revised Bloom's Taxonomy & blueprint slots...")
@@ -1565,8 +1673,16 @@ if generate_clicked:
                 status_text.markdown(f"⏳ **Generated {cnt} of {total_slots}** question slots (completed `{s_id}`{perf_str})...")
 
             is_mock_client = (getattr(client, "model", "") == "mock") or (getattr(client, "__class__", type("")).__name__ == "MockClient")
+            is_cloud_client = bool(getattr(client, "is_cloud_api", False))
             allow_parallel = getattr(config, "ALLOW_PARALLEL_OLLAMA", False)
-            worker_count = config.GENERATION_WORKERS if (is_mock_client or allow_parallel) else 1
+            if is_mock_client:
+                worker_count = config.GENERATION_WORKERS
+            elif is_cloud_client:
+                worker_count = getattr(config, "CLOUD_API_WORKERS", 3)
+            elif allow_parallel:
+                worker_count = config.GENERATION_WORKERS
+            else:
+                worker_count = 1
 
             unit_sources = st.session_state.get("unit_sources") or (st.session_state.scheme.get("unit_sources") if st.session_state.scheme else None)
             results = generate_paper_by_slots(
@@ -1612,7 +1728,12 @@ if generate_clicked:
                 "unit_sources": unit_sources,
                 "weights": st.session_state.get("target_weights"),
                 "client": client,
-                "client_config": {"use_mock": use_mock, "model_name": model_name},
+                "client_config": {
+                    "provider": llm_provider,
+                    "use_mock": use_mock,
+                    "model_name": model_name,
+                    "base_url": api_base_url,
+                },
                 "seed": 42,
                 "retry_count": 0,
                 "has_choice": preset_has_choice,

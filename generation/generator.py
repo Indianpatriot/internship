@@ -8,7 +8,6 @@ Optimized with:
 - Reused chunk embeddings for grounded answer cosine similarity
 """
 import concurrent.futures
-import inspect
 import json
 from pathlib import Path
 import random
@@ -57,7 +56,7 @@ from generation.scheme_validators import (
     check_rubric_stem_mismatch,
     derive_scheme_and_answer_from_points,
 )
-from generation.ollama_client import get_num_predict_for_marks
+from generation.ollama_client import call_client_generate, get_num_predict_for_marks
 from contracts import validate_marking_scheme
 from retrieval.sources import is_content_chunk, select_chunks_for_unit
 from retrieval.figure_search import find_figures_for_question, attach_figures_to_scheme
@@ -1467,21 +1466,6 @@ def generate_answer(
     return res_dict
 
 
-def _generate_with_optional_json_format(client: Any, prompt: str, temperature: float, num_predict: int) -> str:
-    """Call client.generate requesting JSON mode when supported by the client implementation."""
-    kwargs: dict[str, Any] = {"temperature": temperature, "num_predict": num_predict}
-    try:
-        params = inspect.signature(client.generate).parameters
-        accepts_format = ("format" in params) or any(
-            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
-        )
-        if accepts_format:
-            kwargs["format"] = "json"
-    except (TypeError, ValueError):
-        pass
-    return client.generate(prompt, **kwargs)
-
-
 def _fail_combined_answer(reason: str, reason_code: str, scheme_dict: Optional[dict[str, Any]] = None) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
     return {
         "answer": "",
@@ -1524,7 +1508,11 @@ def generate_answer_and_scheme(
     num_predict = max(550, min(900, get_num_predict_for_marks(m, is_answer=True) + 320))
 
     cached = get_cached_response(prompt, client_model, temperature=0.2, force_regenerate=force_regenerate)
-    raw = cached if cached else _generate_with_optional_json_format(client, prompt, temperature=0.2, num_predict=num_predict)
+    raw = (
+        cached
+        if cached
+        else call_client_generate(client, prompt, temperature=0.2, num_predict=num_predict, format="json")
+    )
 
     parsed = extract_json_object(raw)
     if not parsed or not isinstance(parsed, dict):
@@ -2082,16 +2070,22 @@ class SlotBudgetClient:
 
 
 def resolve_worker_count(client: Any, requested_workers: Optional[int], slot_count: int) -> int:
-    """Resolve generation worker concurrency, enforcing clamp=1 for Ollama unless overridden."""
+    """Resolve generation worker concurrency: bounded parallel for Mock/Cloud API, clamp=1 for local Ollama."""
     if slot_count <= 0:
         return 1
     allow_parallel_ollama = getattr(config, "ALLOW_PARALLEL_OLLAMA", False)
     is_mock = (getattr(client, "model", "") == "mock") or (getattr(client, "__class__", type("")).__name__ == "MockClient")
+    is_cloud = bool(getattr(client, "is_cloud_api", False))
 
     if is_mock:
         if requested_workers is not None:
             return max(1, min(requested_workers, slot_count))
         return max(1, min(GENERATION_WORKERS, slot_count))
+
+    if is_cloud:
+        cloud_workers = getattr(config, "CLOUD_API_WORKERS", 3)
+        target = requested_workers if requested_workers is not None else cloud_workers
+        return max(1, min(int(target), slot_count))
 
     # For Ollama client, force workers=1 everywhere unless allow_parallel_ollama is explicitly True
     if not allow_parallel_ollama:
@@ -3400,9 +3394,17 @@ def regenerate_missing_slots(
     client = ctx.get("client")
     if client is None:
         cfg = ctx.get("client_config", {})
-        if cfg.get("use_mock", True):
+        provider_cfg = str(cfg.get("provider", "")).lower()
+        if cfg.get("use_mock", True) or "mock" in provider_cfg:
             from generation.mock_client import MockClient
             client = MockClient()
+        elif "groq" in provider_cfg or "openai" in provider_cfg or "cloud" in provider_cfg:
+            from generation.openai_client import GroqClient
+            client = GroqClient(
+                model=cfg.get("model_name", getattr(config, "GROQ_MODEL", "llama-3.1-8b-instant")),
+                base_url=cfg.get("base_url", getattr(config, "GROQ_API_URL", "https://api.groq.com/openai/v1/chat/completions")),
+                api_key=cfg.get("api_key") or None,
+            )
         else:
             from generation.ollama_client import OllamaClient
             client = OllamaClient(model=cfg.get("model_name", "llama3.1:8b"))

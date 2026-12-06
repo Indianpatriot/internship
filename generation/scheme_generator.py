@@ -13,6 +13,7 @@ from typing import Any, Optional, Union
 from blooms.verb_bank import normalize_level
 from contracts import MarkingScheme, SchemeCriterion, VALID_CRITERION_KINDS, validate_marking_scheme
 from generation.cache import get_cached_response, store_cached_response
+from generation.ollama_client import call_client_generate
 from generation.prompts import build_scheme_prompt
 
 logger = logging.getLogger(__name__)
@@ -520,10 +521,12 @@ def generate_scheme(
 
     for attempt in range(effective_retries):
         try:
-            raw_response = client.generate(
+            raw_response = call_client_generate(
+                client,
                 prompt,
                 temperature=0.2,
                 num_predict=450,
+                format="json",
             )
             parsed = extract_json_object(raw_response)
             if parsed and isinstance(parsed, dict) and "criteria" in parsed:

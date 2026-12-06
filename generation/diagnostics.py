@@ -100,6 +100,14 @@ def classify_exception_to_reason_code(exc: Exception) -> tuple[ReasonCode, str, 
     if "timeout" in exc_lower or "timed out" in exc_lower:
         code = ReasonCode.OLLAMA_TIMEOUT
         detail = f"Request timed out: {exc_str}"
+    elif getattr(exc, "http_status", None) in (401, 403) or "api key" in exc_lower or "authentication" in exc_lower:
+        code = ReasonCode.OLLAMA_CONN
+        detail = f"API authentication error: {exc_str}"
+        return code, detail, "Verify your Groq / OpenAI-compatible API key is set correctly and has active access."
+    elif getattr(exc, "http_status", None) == 429 or "rate limit" in exc_lower:
+        code = ReasonCode.OLLAMA_TIMEOUT
+        detail = f"API rate limit reached: {exc_str}"
+        return code, detail, "Cloud API rate limit reached (HTTP 429). Retry shortly or lower CLOUD_API_WORKERS."
     elif "connection" in exc_lower or "failed to establish" in exc_lower or "refused" in exc_lower:
         code = ReasonCode.OLLAMA_CONN
         detail = f"Connection error: {exc_str}"

@@ -1,8 +1,9 @@
 """Thin Ollama REST client with adaptive streaming timeout, connection pooling, keep-alive, and transport retries."""
+import inspect
 import json
 import logging
 import time
-from typing import Optional
+from typing import Any, Optional
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -429,3 +430,30 @@ class OllamaClient:
         if isinstance(last_error, OllamaError):
             raise last_error
         raise OllamaError(f"Ollama call failed after {self.retries} tries: {last_error}")
+
+
+def call_client_generate(
+    client: Any,
+    prompt: str,
+    *,
+    temperature: Optional[float] = None,
+    num_predict: int = 120,
+    format: Optional[str] = None,
+) -> str:
+    """Invoke client.generate, passing format= only when the client implementation accepts it."""
+    kwargs: dict[str, Any] = {"num_predict": num_predict}
+    if temperature is not None:
+        kwargs["temperature"] = temperature
+    if format is not None:
+        target = getattr(client, "_client", client)
+        gen_fn = getattr(target, "generate", client.generate)
+        try:
+            params = inspect.signature(gen_fn).parameters
+            accepts_format = ("format" in params) or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+            if accepts_format:
+                kwargs["format"] = format
+        except (TypeError, ValueError):
+            pass
+    return client.generate(prompt, **kwargs)
